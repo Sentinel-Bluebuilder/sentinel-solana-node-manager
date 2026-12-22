@@ -242,7 +242,7 @@ export function Activity({ scopeId, kinds, unavailable = false }: { scopeId?: st
     : (KIND_GROUPS.find(
         (g) => g.kinds.length === enabledKinds.size && g.kinds.every((k) => enabledKinds.has(k)),
       )?.id ?? 'custom');
-  // Until the first list arrives a count is unknown: the chips said 0 and then 120 / 3072 (god mode
+  // Until the first list arrives a count is unknown: the chips said 0 and then 120 / 3072 (UI audit
   // VISIBLE_VALUE_REWRITTEN, 2026-12-17).
   const groupCount = (kinds: EventKind[]) => loading || (!hasRead.current && failed) ? '—'
     : count.format(kinds.reduce((n, k) => n + (kindCounts.get(k) ?? 0), 0));

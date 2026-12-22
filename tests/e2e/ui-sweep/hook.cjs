@@ -74,7 +74,7 @@ dialog.showMessageBoxSync = () => { write({ channel: 'dialog.showMessageBoxSync'
 clipboard.writeText = () => { write({ channel: 'clipboard.writeText', blocked: true }); };
 
 // ─── Invisible, click-through, out of the taskbar, but painting ───
-// God mode proves its capture channels with real animation frames; a never-shown window paints none, and an
+// The UI audit tool proves its capture channels with real animation frames; a never-shown window paints none, and an
 // off-screen one counts as covered unless occlusion and background throttling are off.
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');

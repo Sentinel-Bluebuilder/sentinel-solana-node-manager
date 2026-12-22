@@ -457,7 +457,7 @@ function WalletCard({ d }: { d: HomeData }) {
   const sol = w?.balanceSOL;
   // Capacity is only worth a word when it runs out: the card warns then, and is quiet otherwise.
   const lowSol = !!w?.address && w.balanceReadAt !== undefined && sol !== undefined && sol < DEPLOY_MIN_SOL;
-  // Before the node list is in, the sum is unknown: it showed 0.00 and then 120.00 after a reload (god mode
+  // Before the node list is in, the sum is unknown: it showed 0.00 and then 120.00 after a reload (UI audit
   // VISIBLE_VALUE_REWRITTEN, 2026-12-17). The last sum shows until then, or "—".
   const bonded = d.listIn ? bondedText(d.nodes, d.statuses) : keptAnswer<string>('home:bonded') ?? '—';
   if (d.listIn) keepAnswer('home:bonded', bonded);

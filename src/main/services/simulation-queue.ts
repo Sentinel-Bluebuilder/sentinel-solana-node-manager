@@ -1,7 +1,7 @@
 // ─── Simulation reads: order and drop ───
 // The Simulation worker is one process that answers reads in the order they arrive, and its report reads are
 // synchronous SQLite. After a reload the new page's start-up reads (lock state, wallet, settings) waited behind
-// the previous page's report reads: the start-up spinner stayed up to 1.8 s (god mode, run 22). Here, in the app's
+// the previous page's report reads: the start-up spinner stayed up to 1.8 s (UI audit, run 22). Here, in the app's
 // main process, start-up reads skip the line, only one other read is in the worker at a time, and a reload drops
 // the reads the old page still had waiting (nobody is left to receive them).
 import { IPC } from '../../shared/types';

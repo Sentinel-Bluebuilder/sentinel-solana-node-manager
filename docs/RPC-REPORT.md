@@ -254,7 +254,7 @@ there; the driver now saves each node key right after deploy (2495193).
 
 ## Pass 3, database
 
-**A year of data, 3 OS (db-scale.yml, safelife4200-ship-it's copy).** On rc1-era code (50984886217) a year of 100 nodes
+**A year of data, 3 OS (db-scale.yml, the CI copy).** On rc1-era code (50984886217) a year of 100 nodes
 failed 3 of 10: Users 'all' 4.5 s, a trim pass 5.5 s (Linux) to 27 s (Mac), exports holding 2.7 GB. On main
 (51045711483, b8123160) every job that finished passes 10/10. Longest catch-up trim pass, the main process held:
 
@@ -276,7 +276,7 @@ Per minute, nobody at the computer: database commits 4.2-4.3 -> 1.0, window push
 and 0.17 -> 0.13 s (Windows), Windows file write operations 175 -> 34 (-81%). Every phase passed on both; the checkpoint
 thread started in the built app on Windows (no fallback warning).
 
-**Live, with real disk bytes (eff8 51008565820, Linux, rc1 against public 5696136; run in safelife4200-ship-it's copy;
+**Live, with real disk bytes (eff8 51008565820, Linux, rc1 against public 5696136; run in the CI copy;
 money OK, every lane swept to 0).** Per minute, rc1 -> main:
 
 | Pair, phase | DB commits | Window push KB | Disk KB written (`/proc/self/io`) | CPU s |

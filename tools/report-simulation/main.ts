@@ -316,7 +316,7 @@ async function start() {
   handle(IPC.NODES_REAP_STUCK, () => 0);
   handle(IPC.CHAIN_HOST_GET, () => null);
   // One fixed answer, as the real store gives: a time made on every read moved its seconds between the kept answer and
-  // the fresh read, so Wallet drew "next return after …:22" and then "…:27" (god mode VISIBLE_VALUE_REWRITTEN).
+  // the fresh read, so Wallet drew "next return after …:22" and then "…:27" (UI audit VISIBLE_VALUE_REWRITTEN).
   const testEscrow = {
     channels: 3, open: 2, refundPending: true, lastSweepAt: Date.now() - 300_000,
     nextMaturesAt: new Date(Date.now() + 25 * 60_000).toISOString(),

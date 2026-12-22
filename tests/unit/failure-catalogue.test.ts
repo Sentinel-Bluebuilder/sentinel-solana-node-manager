@@ -195,7 +195,7 @@ describe('failure catalogue: downloading the node image on the server', () => {
 // output goes to the log only (before: "Docker install failed: <the installer's last 400 characters>").
 describe('failure catalogue: reading a node file', () => {
   beforeEach(() => { h.read = null; });
-  // Journey 16 (safelife 51024231071): a missing key file read as a failure, so Reconnect server answered "Could not
+  // Journey 16 (CI 51024231071): a missing key file read as a failure, so Reconnect server answered "Could not
   // verify the node folders" for a server holding only leftovers.
   it.each([
     ['cat: /root/.dvpnd-nodes/x/keys/operator.json: No such file or directory\n'],

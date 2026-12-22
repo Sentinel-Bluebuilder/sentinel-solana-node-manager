@@ -223,7 +223,7 @@ main:has(.nd-fleet-summary) { scrollbar-gutter: stable; }
   .nd-inventory-page .nd-inventory-table tbody tr { height: calc((100cqh - var(--nd-header-height) - 1px) / 10); }
   .nd-inventory-page .nd-inventory-table tbody td { padding-block: 2px; }
   /* A full page of ten shares the height: with a fixed tenth each, one row of two lines made the list scroll by
-     a few pixels (god mode EXTRA_SCROLL, 2026-12-19). */
+     a few pixels (UI audit EXTRA_SCROLL, 2026-12-19). */
   .nd-inventory-page .nd-inventory-scroll[data-full-page] .nd-inventory-table:has(tbody tr:nth-child(10):last-child) { height: calc(100cqh - 1px); }
   .nd-inventory-page .nd-inventory-scroll[data-full-page] .nd-inventory-table:has(tbody tr:nth-child(10):last-child) tbody tr { height: 24px; }
 }

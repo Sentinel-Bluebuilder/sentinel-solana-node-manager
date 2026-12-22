@@ -182,7 +182,7 @@ export function Nodes() {
   // ─── NM032: nodes found from the wallet + servers waiting for a login ───
   // Show the last scan while the current wallet's recovery data refreshes.
   // `read` is false until a scan answered (or failed): the totals count the found nodes, and said 120 and then 171
-  // while the scan was still running (god mode, 2026-12-19).
+  // while the scan was still running (UI audit, 2026-12-19).
   const [recovery, setRecovery] = useState<{ epoch: number; read: boolean; discovered: DiscoveredNodeView[]; servers: RecoveryServerView[] }>(() => {
     const kept = keptAnswer<{ discovered: DiscoveredNodeView[]; servers: RecoveryServerView[] }>('nodes:recovery');
     return { epoch: walletEpoch, discovered: [], servers: [], ...kept, read: kept !== undefined };

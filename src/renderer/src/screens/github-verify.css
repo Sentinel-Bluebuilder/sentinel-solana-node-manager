@@ -172,7 +172,7 @@
 }
 .gv-evidence-controls > .btn { min-inline-size: 0; block-size: 24px; padding: 0 8px; gap: 6px; }
 .gv-evidence-controls > .btn:first-child { justify-content: space-between; }
-/* Clip room: the clipped labels cut their glyphs (god mode TEXT_GLYPH_CLIPPED, 2026-12-17); the size stays. */
+/* Clip room: the clipped labels cut their glyphs (UI audit TEXT_GLYPH_CLIPPED, 2026-12-17); the size stays. */
 .gv-evidence-controls > .btn > span:not(.material-symbols-outlined),
 .gv-evidence > .gv-facts :is(.sy-mono, .row-text) { padding-block: 2px; margin-block: -2px; }
 .gv-evidence-controls .material-symbols-outlined { flex: none; }

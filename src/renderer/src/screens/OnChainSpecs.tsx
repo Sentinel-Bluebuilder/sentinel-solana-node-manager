@@ -28,7 +28,7 @@ export function OnChainSpecs() {
 
   // The last answers show at once after a reload or a return here, and are read again underneath (screen audit
   // 2026-12-16). Kept as one pair: what is published depends on both (Docker's limits when it answers), and a
-  // report kept without its Docker answer showed this computer's 16 cores and then Docker's 8 (god mode, 2026-12-17).
+  // report kept without its Docker answer showed this computer's 16 cores and then Docker's 8 (UI audit, 2026-12-17).
   const [read, setRead] = useKeptState<{ report: LocalSystemReport; docker: DockerOverview | null } | null>('specs:system', null);
   const report = read?.report ?? null;
   const docker = read?.docker ?? null;

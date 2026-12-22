@@ -203,7 +203,7 @@ export function installInspectHook(): void {
 }
 
 // ─── Boot route: /inspect/<page>[/<tab>][?state=<simulation state>] ───
-// Frontend God Mode loads and reloads screens by address. When the page is served from the dev origin under
+// The UI audit tool loads and reloads screens by address. When the page is served from the dev origin under
 // /inspect/, the app opens that screen once it has started. Nothing happens for any other address.
 
 export interface BootRoute { page: string; tab?: string; state?: string }

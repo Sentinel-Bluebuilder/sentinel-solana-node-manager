@@ -1,5 +1,5 @@
 // ─── The Simulation view opens in the chosen language ───
-// Journeys in de, ar, ja, ru (safelife 51024224064, 51030401260, 51030426787, 51030454847): the view lives in its own
+// Journeys in de, ar, ja, ru (CI 51024224064, 51030401260, 51030426787, 51030454847): the view lives in its own
 // partition with its own storage, so it opened in the system language. Main hands the choice over at start.
 import fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
