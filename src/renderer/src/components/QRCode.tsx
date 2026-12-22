@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { t } from '../i18n';
+import { keepAnswer, keptAnswer } from '../lib/kept-answers';
 
 interface Props {
   value: string;
@@ -13,7 +15,9 @@ interface Props {
  * address, not user-controlled HTML.
  */
 export function QRCode({ value, size = 160 }: Props) {
-  const [svg, setSvg] = useState<string | null>(null);
+  // The code of an address never changes: the last one drawn shows at once after a reload (it said "Rendering"
+  // for ~1.3 s, screen audit 2026-12-16).
+  const [svg, setSvg] = useState<string | null>(() => (value ? keptAnswer<string>(`qr:${value}`) ?? null : null));
 
   useEffect(() => {
     let cancelled = false;
@@ -21,8 +25,15 @@ export function QRCode({ value, size = 160 }: Props) {
       setSvg(null);
       return;
     }
-    void window.api.wallet.qrSvg(value).then((s) => {
+    const kept = keptAnswer<string>(`qr:${value}`);
+    setSvg(kept ?? null);
+    if (kept) return;
+    window.api.wallet.qrSvg(value).then((s) => {
+      if (s) keepAnswer(`qr:${value}`, s);
       if (!cancelled) setSvg(s);
+    }, (err: unknown) => {
+      console.warn('[qr] code could not be drawn', (err as Error)?.message ?? String(err));
+      if (!cancelled) setSvg('');
     });
     return () => {
       cancelled = true;
@@ -35,7 +46,7 @@ export function QRCode({ value, size = 160 }: Props) {
         className="rounded-lg bg-bg-input border border-border grid place-items-center"
         style={{ width: size, height: size }}
       >
-        <span className="text-[10px] text-text-dim">Rendering…</span>
+        {svg === null && <span className="text-[11px] text-text-dim">{t('Rendering')}</span>}
       </div>
     );
   }

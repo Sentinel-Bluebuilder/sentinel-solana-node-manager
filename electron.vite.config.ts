@@ -28,10 +28,16 @@ const EXTERNALS_MAIN = [
 export default defineConfig({
   main: {
     plugins: [externalizeDepsPlugin()],
+    // The release workflow passes the public commit; every other build says it has none (GitHub Verify page).
+    define: { __BUILD_COMMIT__: JSON.stringify(process.env.NM_BUILD_COMMIT ?? '') },
     build: {
       outDir: 'out/main',
       rollupOptions: {
-        input: { index: resolve(__dirname, 'src/main/index.ts') },
+        input: {
+          index: resolve(__dirname, 'src/main/entry.ts'),
+          live: resolve(__dirname, 'src/main/index.ts'),
+          simulation: resolve(__dirname, 'tools/report-simulation/main.ts'),
+        },
         external: EXTERNALS_MAIN,
         output: {
           // Emit CommonJS so Electron loads the main process out of asar

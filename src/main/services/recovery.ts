@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import { PublicKey, type ConfirmedSignatureInfo, type ParsedTransactionWithMeta } from '@solana/web3.js';
+import type { WalletState } from '../../shared/types';
 import { MEMO_PROGRAM, PROGRAM_ID } from './chain';
 import { log } from './logger';
+import { isChainAddress } from './node-ref';
 import { connection, isTransientRpcError, withRetry, withRpcTimeout, RPC_QUERY_TIMEOUT_MS } from './solana-client';
-import { readStore, writeStore, type DiscoveredNode } from './store';
+import { knownNodeWallets, markNode } from './wallet-scope';
+import { readStore, writeStore, type DiscoveredNode, type FundingScan } from './store';
 
 /**
  * NM032 "Find my nodes": rebuild the list of nodes this wallet funded, from the chain alone.
@@ -20,8 +23,6 @@ import { readStore, writeStore, type DiscoveredNode } from './store';
 
 export const FUND_MEMO_PREFIX = 'fund node ';
 const PAGE = 1000;
-/** Pause between RPC calls: the reporter's log shows devnet 429s at normal app load. */
-const THROTTLE_MS = 250;
 /**
  * Extra rounds for the node-account lookup when the RPC keeps rate-limiting after withRetry's own
  * attempts (Q0594). Exported so tests can set them to 0.
@@ -89,29 +90,29 @@ export function fundingFromParsedTx(tx: ParsedTransactionWithMeta, wallet: strin
     if (pid === MEMO_PROGRAM && 'parsed' in ix && typeof ix.parsed === 'string' && ix.parsed.startsWith(FUND_MEMO_PREFIX)) {
       moniker = ix.parsed.slice(FUND_MEMO_PREFIX.length).trim() || null;
     }
-    if ('parsed' in ix && ix.program === 'system' && ix.parsed?.type === 'transfer') {
-      const info = ix.parsed.info as { source?: string; destination?: string };
-      if (info.source === wallet && info.destination && info.destination !== wallet) operator = info.destination;
+    // A key from the wallet phrase is paid by creating its account (node-keys.ts), any other by a transfer.
+    if ('parsed' in ix && ix.program === 'system' && (ix.parsed?.type === 'transfer' || ix.parsed?.type === 'createAccount')) {
+      const info = ix.parsed.info as { source?: string; destination?: string; newAccount?: string };
+      const paid = ix.parsed.type === 'transfer' ? info.destination : info.newAccount;
+      if (info.source === wallet && paid && paid !== wallet) operator = paid;
     }
   }
   return moniker && operator ? { operator, moniker } : null;
 }
 
-/** Every signature of `address`, newest first, paged. Throttled; retried on transient RPC errors. */
+/** Every signature of `address`, newest first, paged; retried on transient RPC errors. */
 async function allSignatures(address: string, max = 20_000): Promise<ConfirmedSignatureInfo[]> {
-  const conn = await connection();
   const key = new PublicKey(address);
   const out: ConfirmedSignatureInfo[] = [];
   let before: string | undefined;
   while (out.length < max) {
     const page = await withRetry(
-      () => withRpcTimeout(() => conn.getSignaturesForAddress(key, { before, limit: PAGE }), RPC_QUERY_TIMEOUT_MS, 'wallet history'),
+      () => withRpcTimeout(async () => (await connection()).getSignaturesForAddress(key, { before, limit: PAGE }), RPC_QUERY_TIMEOUT_MS, 'wallet history'),
       'wallet history',
     );
     out.push(...page);
     if (page.length < PAGE) break;
     before = page[page.length - 1].signature;
-    await sleep(THROTTLE_MS);
   }
   return out;
 }
@@ -185,12 +186,11 @@ async function liveNodeAccount(operator: string): Promise<{ pda: string; host: s
 }
 
 async function nodeAccountOnce(operator: string): Promise<{ pda: string; host: string | null } | null> {
-  const conn = await connection();
   const rows = await withRetry(
     () =>
       withRpcTimeout(
-        () =>
-          conn.getProgramAccounts(new PublicKey(PROGRAM_ID), {
+        async () =>
+          (await connection()).getProgramAccounts(new PublicKey(PROGRAM_ID), {
             filters: [{ memcmp: { offset: 0, bytes: base58(NODE_ACCOUNT_TAG) } }, { memcmp: { offset: NODE_OWNER_OFFSET, bytes: operator } }],
           }),
         RPC_QUERY_TIMEOUT_MS,
@@ -204,11 +204,10 @@ async function nodeAccountOnce(operator: string): Promise<{ pda: string; host: s
 
 /** Whether this key ever sent a transaction to the dvpn program (open_node etc.). */
 async function touchedProgram(operator: string): Promise<'node' | 'no-node' | 'unknown'> {
-  const conn = await connection();
   let sigs: ConfirmedSignatureInfo[];
   try {
     sigs = await withRetry(
-      () => withRpcTimeout(() => conn.getSignaturesForAddress(new PublicKey(operator), { limit: 25 }), RPC_QUERY_TIMEOUT_MS, 'node key history'),
+      () => withRpcTimeout(async () => (await connection()).getSignaturesForAddress(new PublicKey(operator), { limit: 25 }), RPC_QUERY_TIMEOUT_MS, 'node key history'),
       'node key history',
     );
   } catch (err) {
@@ -218,7 +217,6 @@ async function touchedProgram(operator: string): Promise<'node' | 'no-node' | 'u
   const results: Array<'program' | 'other' | 'unreadable'> = [];
   for (const s of sigs) {
     if (s.err) continue;
-    await sleep(THROTTLE_MS);
     const tx = await parsedTx(s.signature, 'node key tx');
     if (!tx) {
       results.push('unreadable');
@@ -239,43 +237,71 @@ export interface DiscoverResult {
   /** Funded keys already in the node list. */
   alreadyManaged: number;
   scannedTxs: number;
+  /** From the wallet phrase (node-keys.ts): nodes and removals put back in the list. */
+  recovered?: string[];
+  finishing?: string[];
+  /** Why part of the search could not be read. */
+  incomplete?: string;
 }
 
 /** Optional chain detail (PDA, status, host) when a chain reader is available; see node-manager. */
-export type ChainLookup = (operator: string) => Promise<{ nodePda: string; nodeIdHex: string; status: number; host?: string } | null>;
+export type ChainLookup = (operator: string) => Promise<{ nodePda: string; nodeIdHex: string; status: number; host?: string; country?: string } | null>;
 
 /**
  * Scan the app wallet's history and store what it finds in `store.discoveredNodes`.
  * `lookup` (node search --owner) is used when given and working; without it the program check
  * above still separates real nodes from cancelled deploys.
  */
-export async function discoverFromWallet(lookup?: ChainLookup, opts: { wallet?: string } = {}): Promise<DiscoverResult> {
+export async function discoverFromWallet(lookup?: ChainLookup, opts: { wallet?: string; fromStart?: boolean } = {}, expected?: WalletState): Promise<DiscoverResult> {
   const store = await readStore();
+  const session = store.wallet;
+  if (expected && session !== expected) throw new Error('The wallet was changed during the search.');
   // A given address is a read-only scan (support, long-history tests): it needs no key and saves nothing.
   const readOnly = opts.wallet !== undefined;
   if (readOnly) new PublicKey(opts.wallet as string); // throws on a malformed address
-  const wallet = readOnly ? (opts.wallet as string) : store.wallet?.address;
+  const wallet = readOnly ? (opts.wallet as string) : session?.address;
   if (!wallet) throw new Error('Set up or import the app wallet first: nodes are found from the wallet that funded them.');
 
+  // The list is read in full (one call per 1,000): a server that keeps only recent history must not hide older
+  // nodes for good. What a finished transaction said never changes, so that part is remembered.
+  const earlier = !readOnly && !opts.fromStart && store.fundingScan?.wallet === wallet ? store.fundingScan : undefined;
   const sigs = await allSignatures(wallet);
-  const funding = sigs.filter((s) => !s.err && monikerFromSignatureMemo(s.memo));
-  log.info('find my nodes: wallet history scanned', { txs: sigs.length, fundings: funding.length });
+  const known = new Map((earlier?.fundings ?? []).map((f) => [f.signature, f]));
+  const listed = new Set(sigs.map((s) => s.signature));
+  const fundings: FundingScan['fundings'] = [
+    ...sigs.filter((s) => !s.err && monikerFromSignatureMemo(s.memo)).map((s) => known.get(s.signature) ?? { signature: s.signature, at: (s.blockTime ?? 0) * 1000 }),
+    ...[...known.values()].filter((f) => !listed.has(f.signature)),
+  ];
+  /** Only a finalized transaction is remembered: until then the network can still drop it. */
+  const final = new Set([...known.keys(), ...sigs.filter((s) => s.confirmationStatus === 'finalized').map((s) => s.signature)]);
+  const scannedTxs = Math.max(sigs.length, earlier?.txs ?? 0);
+  log.info('find my nodes: wallet history scanned', { txs: scannedTxs, listed: sigs.length, fundings: fundings.length });
 
-  const managed = new Set(readOnly ? [] : store.nodes.map((n) => n.operatorAddress));
-  const previous = new Map((store.discoveredNodes ?? []).map((d) => [d.operatorAddress, d]));
+  const managed = new Map((readOnly ? [] : store.nodes).map((node) => [node.operatorAddress, node.id]));
+  const existingOwners = knownNodeWallets(store);
+  const previousRows = !readOnly && store.fundingScan?.wallet === wallet ? store.discoveredNodes ?? [] : [];
+  const previous = new Map(previousRows.map((d) => [d.operatorAddress, d]));
   const byOperator = new Map<string, DiscoveredNode>();
+  /** Listed nodes with a candidate funding transaction in this wallet's history. */
+  const paidHere = new Set<string>();
   let alreadyManaged = 0;
 
-  for (const s of funding) {
-    await sleep(THROTTLE_MS);
-    const tx = await parsedTx(s.signature, 'funding tx');
-    const f = tx ? fundingFromParsedTx(tx, wallet) : null;
-    if (!f) {
+  for (const s of [...fundings]) {
+    if (!s.operator) {
+      const tx = await parsedTx(s.signature, 'funding tx');
+      const read = tx ? fundingFromParsedTx(tx, wallet) : null;
+      if (read) Object.assign(s, read);
+      else if (tx) fundings.splice(fundings.indexOf(s), 1); // read, and not a funding: never asked for again
+    }
+    if (!s.operator || !s.moniker) {
       log.debug('find my nodes: funding memo without a matching transfer', { sig: s.signature });
       continue;
     }
-    if (managed.has(f.operator)) {
-      alreadyManaged += 1;
+    const f = { operator: s.operator, moniker: s.moniker };
+    const managedId = managed.get(f.operator);
+    if (managedId) {
+      if (existingOwners[managedId] === wallet) alreadyManaged += 1;
+      else if (!isChainAddress(existingOwners[managedId] ?? '')) paidHere.add(f.operator);
       continue;
     }
     if (byOperator.has(f.operator)) continue; // newest funding wins (signatures are newest first)
@@ -284,7 +310,7 @@ export async function discoverFromWallet(lookup?: ChainLookup, opts: { wallet?: 
       operatorAddress: f.operator,
       moniker: f.moniker,
       fundTx: s.signature,
-      fundedAt: new Date((s.blockTime ?? 0) * 1000).toISOString(),
+      fundedAt: new Date(s.at).toISOString(),
     });
   }
 
@@ -300,11 +326,10 @@ export async function discoverFromWallet(lookup?: ChainLookup, opts: { wallet?: 
       }
     }
     if (detail) {
-      Object.assign(d, { nodePda: detail.nodePda, chainNodeIdHex: detail.nodeIdHex, chainStatus: detail.status, host: detail.host ?? d.host, noNodeOnChain: false, unverified: false });
+      Object.assign(d, { nodePda: detail.nodePda, chainNodeIdHex: detail.nodeIdHex, chainStatus: detail.status, host: detail.host ?? d.host, country: detail.country ?? d.country, noNodeOnChain: false, unverified: false });
     } else if (detail === null) {
       d.noNodeOnChain = true; // the reader answered: no node account for this key
     } else {
-      await sleep(THROTTLE_MS);
       // A node exists while its account does (Q0586): a removed node's key has the most program calls of all.
       const live = await liveNodeAccount(d.operatorAddress);
       if (live === 'busy') {
@@ -337,27 +362,66 @@ export async function discoverFromWallet(lookup?: ChainLookup, opts: { wallet?: 
 
   const found = [...byOperator.values()].filter((d) => !d.noNodeOnChain);
   if (readOnly) {
-    log.info('find my nodes: read-only scan done (not saved)', { wallet, found: found.length, fundedOnly, scannedTxs: sigs.length });
-    return { found, fundedOnly, alreadyManaged, scannedTxs: sigs.length };
+    log.info('find my nodes: read-only scan done (not saved)', { wallet, found: found.length, fundedOnly, scannedTxs });
+    return { found, fundedOnly, alreadyManaged, scannedTxs };
+  }
+  // A transfer discovered in this wallet's history can be later than the node's
+  // original funding. It must never replace another wallet's existing ownership.
+  const priorOwners = knownNodeWallets(await readStore());
+  const verified = new Set<string>();
+  for (const node of store.nodes) {
+    if (!paidHere.has(node.operatorAddress) || isChainAddress(priorOwners[node.id] ?? '')) continue;
+    try {
+      if (await payerOfKey(node.operatorAddress) === wallet) verified.add(node.operatorAddress);
+    } catch (err) {
+      log.debug('node funding ownership could not be confirmed', { nodeId: node.id, err: (err as Error).message });
+    }
   }
   const fresh = await readStore();
+  if (fresh.wallet !== session) throw new Error('The wallet was changed during the search.');
+  const currentOwners = knownNodeWallets(fresh);
+  for (const node of fresh.nodes) {
+    if (verified.has(node.operatorAddress) && !isChainAddress(currentOwners[node.id] ?? '')) {
+      markNode(fresh, node.id, wallet);
+      alreadyManaged += 1;
+    }
+  }
   fresh.discoveredNodes = [...byOperator.values()];
+  fresh.fundingScan = { wallet, txs: scannedTxs, fundings: fundings.filter((f) => final.has(f.signature)) };
   await writeStore(fresh);
   log.info('find my nodes: done', { found: found.length, fundedOnly, alreadyManaged });
-  return { found, fundedOnly, alreadyManaged, scannedTxs: sigs.length };
+  return { found, fundedOnly, alreadyManaged, scannedTxs };
 }
 
 /** View-only rows for the Nodes page: found, not managed, not a cancelled deploy. */
 export async function discoveredNodes(): Promise<DiscoveredNode[]> {
   const store = await readStore();
+  // Found for another wallet: not this one's, and replaced when its own search ends.
+  if (!store.wallet?.address || store.fundingScan?.wallet !== store.wallet.address) return [];
   const managed = new Set(store.nodes.map((n) => n.operatorAddress));
   return (store.discoveredNodes ?? []).filter((d) => !d.noNodeOnChain && !managed.has(d.operatorAddress));
 }
 
+/**
+ * The wallet whose payment set up this node key, from the key's own history. Undefined when the history no
+ * longer holds that payment; throws when Solana cannot be read.
+ */
+export async function payerOfKey(operator: string): Promise<string | undefined> {
+  const paid = (await allSignatures(operator)).filter((s) => !s.err && monikerFromSignatureMemo(s.memo));
+  for (const s of paid.reverse()) {
+    const tx = await parsedTx(s.signature, 'payment of a node key');
+    if (!tx) return undefined;
+    const from = tx.transaction.message.accountKeys[0]?.pubkey.toBase58();
+    if (from && fundingFromParsedTx(tx, from)?.operator === operator) return from;
+  }
+  return undefined;
+}
+
 /** Drop discovered entries once their node is in the list (after adopting it from its server). */
-export async function forgetDiscovered(operators: string[]): Promise<void> {
+export async function forgetDiscovered(operators: string[], session: WalletState): Promise<void> {
   if (!operators.length) return;
   const store = await readStore();
+  if (store.wallet !== session || store.fundingScan?.wallet !== session.address) return;
   const drop = new Set(operators);
   const next = (store.discoveredNodes ?? []).filter((d) => !drop.has(d.operatorAddress));
   if (next.length === (store.discoveredNodes ?? []).length) return;

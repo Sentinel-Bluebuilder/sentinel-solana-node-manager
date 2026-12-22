@@ -1,25 +1,26 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { MIcon } from './MIcon';
+import { type Msg, msg, t } from '../i18n';
 
 // ─── Recover nodes explainer ───
 // The "?" beside the Recover nodes button. Opens on hover, keyboard focus or click (click pins it
 // open until a click outside or Escape), so it works with a mouse, a keyboard and a touch screen.
 
-const STEPS: { icon: string; title: string; body: string }[] = [
+const STEPS: { icon: string; title: Msg; body: Msg }[] = [
   {
     icon: 'manage_search',
-    title: 'Scan your wallet',
-    body: 'Reads your wallet’s history on Solana for every node it funded. Nothing is sent and nothing costs a fee.',
+    title: msg('Scan your wallet'),
+    body: msg('Reads your wallet’s history for every node it funded. Free, and nothing is sent.'),
   },
   {
     icon: 'visibility',
-    title: 'See them, view only',
-    body: 'Each node it finds comes back with its prices and status from the chain, even if this list was lost.',
+    title: msg('See them in the list'),
+    body: msg('Nodes made from your wallet phrase return with their keys. The others are view only.'),
   },
   {
-    icon: 'dns',
-    title: 'Reconnect servers',
-    body: 'One login for all your servers gives you full control again: restart, prices, withdraw, remove.',
+    icon: 'link',
+    title: msg('Connect server'),
+    body: msg('Choose a server in the Restore access panel.'),
   },
 ];
 
@@ -49,7 +50,7 @@ export function RecoverNodesHelp({ align = 'right' }: { align?: 'left' | 'right'
       <button
         type="button"
         className="recover-help-badge"
-        aria-label="How does Recover nodes work?"
+        aria-label={t('How does Recover nodes work?')}
         aria-describedby={id}
         aria-expanded={pinned}
         onClick={() => setPinned((v) => !v)}
@@ -62,26 +63,26 @@ export function RecoverNodesHelp({ align = 'right' }: { align?: 'left' | 'right'
             <MIcon name="restore" size={16} />
           </span>
           <span>
-            <span className="recover-help-title">Recover nodes</span>
-            <span className="recover-help-sub">Lost your node list? Your wallet still knows them.</span>
+            <span className="recover-help-title">{t('Recover nodes')}</span>
+            <span className="recover-help-sub">{t('Lost your node list? Your wallet still knows them.')}</span>
           </span>
         </span>
         <span className="recover-help-steps">
           {STEPS.map((s, i) => (
-            <span key={s.title} className="recover-help-step">
+            <span key={s.icon} className="recover-help-step">
               <span className="recover-help-num">{i + 1}</span>
               <span>
                 <span className="recover-help-step-title">
-                  <MIcon name={s.icon} size={13} /> {s.title}
+                  <MIcon name={s.icon} size={13} /> {t(s.title)}
                 </span>
-                <span className="recover-help-step-body">{s.body}</span>
+                <span className="recover-help-step-body">{t(s.body)}</span>
               </span>
             </span>
           ))}
         </span>
         <span className="recover-help-foot">
           <MIcon name="verified_user" size={13} />
-          Safe to run any time: it never changes or removes a node, and skips the ones already here.
+          {t('Safe to run any time. It never changes or removes a node.')}
         </span>
       </span>
     </span>

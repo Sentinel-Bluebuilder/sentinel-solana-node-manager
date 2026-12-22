@@ -16,7 +16,7 @@ describe('liveSessions', () => {
       { id: 'c', status: 'CLOSED' },
       { id: 'd' },
     ];
-    expect(liveSessions(all).map((s) => s.id)).toEqual(['a', 'd']);
+    expect(liveSessions(all).map((s) => s.id)).toEqual(['a']); // 'd' has no status: open only when the node says so, the same rule as the usage record
   });
 
   it('the real self-test record from NM-C9 is not live', () => {

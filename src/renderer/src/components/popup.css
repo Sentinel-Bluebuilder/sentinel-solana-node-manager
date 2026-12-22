@@ -1,0 +1,205 @@
+/*
+ * One look for every pop-up of the app (Sentinel Design Standard 1.20, section F "Dialog").
+ * The confirmation card (confirm.css) is the model. Each pop-up keeps its own class names and layout
+ * rules in its own file; this file gives them the same card, title, close button, body and button strip.
+ * A list is matched twice on purpose, so these rules win over a pop-up's older card rules.
+ */
+
+/* ─── Card ─── */
+:is(.wl-dialog, .wl-withdraw-sheet, .ap-dialog, .sy-dialog, .nw-modal, .nd-actions-dialog, .reconnect-node-dialog, .hz-country-dialog, .popup):is(.wl-dialog, .wl-withdraw-sheet, .ap-dialog, .sy-dialog, .nw-modal, .nd-actions-dialog, .reconnect-node-dialog, .hz-country-dialog, .popup) {
+  --popup-inset: clamp(16px, 3vw, 24px);
+  color: var(--text);
+  border: 1px solid var(--border-hover);
+  border-radius: 18px;
+  background:
+    radial-gradient(260px circle at 0 0, color-mix(in srgb, var(--accent) 15%, transparent), transparent 70%),
+    color-mix(in srgb, var(--bg-card-solid) 88%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: var(--shadow-lg), inset 0 1px 0 color-mix(in srgb, var(--text) 7%, transparent);
+}
+/* Light theme: the card stands on a dark scrim, so it is solid there or it turns grey. */
+html[data-theme='light'] :is(.wl-dialog, .wl-withdraw-sheet, .ap-dialog, .sy-dialog, .nw-modal, .nd-actions-dialog, .reconnect-node-dialog, .hz-country-dialog, .popup):is(.wl-dialog, .wl-withdraw-sheet, .ap-dialog, .sy-dialog, .nw-modal, .nd-actions-dialog, .reconnect-node-dialog, .hz-country-dialog, .popup) {
+  background: var(--bg-card-solid);
+}
+
+/* ─── Title row: no line under it, the title starts at the card's inset ─── */
+:is(.wl-dialog-head, .sy-dialog-head, .nw-modal-head, .nd-actions-dialog > header, .reconnect-node-dialog-header, .hz-country-dialog > .card-header, .popup-head):is(.wl-dialog-head, .sy-dialog-head, .nw-modal-head, header, .reconnect-node-dialog-header, .card-header, .popup-head) {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 16px 0 var(--popup-inset, 24px);
+  border: 0;
+  background: none;
+}
+:is(.wl-dialog-head, .sy-dialog-head, .nw-modal-head, .nd-actions-dialog > header, .reconnect-node-dialog-header, .hz-country-dialog > .card-header, .popup-head) :is(h2, h3, .sy-dialog-title, .card-title, .popup-title),
+.ap-dialog .ap-dialog-title {
+  margin: 0;
+  padding-block-start: 2px;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 26px;
+  letter-spacing: -0.012em;
+  text-transform: none;
+  color: var(--text);
+}
+
+/* ─── Close: one quiet 30 px icon button at the top end ─── */
+:is(.wl-dialog-head, .sy-dialog-head, .nw-modal-head, .nd-actions-dialog > header, .reconnect-node-dialog-header, .hz-country-dialog > .card-header, .popup-head) > :is(button, .btn):last-child {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 30px;
+  block-size: 30px;
+  min-inline-size: 0;
+  min-block-size: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: none;
+  color: var(--text-dim);
+}
+:is(.wl-dialog-head, .sy-dialog-head, .nw-modal-head, .nd-actions-dialog > header, .reconnect-node-dialog-header, .hz-country-dialog > .card-header, .popup-head) > :is(button, .btn):last-child:hover:not(:disabled) {
+  border-color: var(--border);
+  background: var(--bg-card-hover);
+  color: var(--text);
+}
+
+/* ─── Body ─── */
+:is(.wl-dialog-body, .sy-dialog-body, .nw-modal-body, .reconnect-node-dialog-body, .popup-body):is(.wl-dialog-body, .sy-dialog-body, .nw-modal-body, .reconnect-node-dialog-body, .popup-body) {
+  padding: 16px var(--popup-inset, 24px) 22px;
+}
+.ap-dialog .ap-dialog-body { padding: 22px var(--popup-inset, 24px) 22px; gap: 16px; }
+
+/* ─── Button strip ─── */
+:is(.wl-dialog-foot, .nw-modal-foot, .ap-dialog .ap-actions, .popup-foot):is(.wl-dialog-foot, .nw-modal-foot, .ap-actions, .popup-foot) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 14px var(--popup-inset, 24px);
+  border: 0;
+  border-block-start: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-input) 60%, transparent);
+}
+:is(.wl-dialog-foot, .nw-modal-foot, .ap-dialog .ap-actions, .popup-foot) .btn {
+  min-block-size: 36px;
+  padding-inline: 18px;
+  border-radius: 10px;
+  font-size: 13.5px;
+}
+/* The main button is solid, so it can never be taken for Cancel. */
+:is(.wl-dialog-foot, .nw-modal-foot, .ap-dialog .ap-actions, .popup-foot) .btn-primary { background: var(--accent-fill); color: #fff; }
+:is(.wl-dialog-foot, .nw-modal-foot, .ap-dialog .ap-actions, .popup-foot) .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-fill) 88%, #fff); }
+:is(.wl-dialog-foot, .nw-modal-foot, .ap-dialog .ap-actions, .popup-foot) .btn-danger { background: var(--red-fill); color: #fff; }
+:is(.wl-dialog-foot, .nw-modal-foot, .ap-dialog .ap-actions, .popup-foot) .btn-primary:disabled { opacity: 0.45; }
+
+/* ─── A warning is one yellow line with its icon, no box ─── */
+.ap-dialog .ap-note {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--yellow);
+}
+.ap-dialog .ap-note .material-symbols-outlined { margin-block-start: 1px; }
+
+/* ─── Field labels inside a pop-up: plain words, not small capitals ─── */
+:is(.ap-dialog, .popup) .field-label {
+  margin-block-end: 7px;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text-dim);
+}
+
+/* ─── Pop-ups whose markup carries its own names: receipt check, recovery review, the System note ─── */
+.er-receipt-check.er-receipt-check,
+.reconnect-panel.reconnect-panel {
+  --popup-inset: clamp(16px, 3vw, 24px);
+  border: 1px solid var(--border-hover) !important;
+  border-radius: 18px !important;
+  background:
+    radial-gradient(260px circle at 0 0, color-mix(in srgb, var(--accent) 15%, transparent), transparent 70%),
+    color-mix(in srgb, var(--bg-card-solid) 88%, transparent) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: var(--shadow-lg), inset 0 1px 0 color-mix(in srgb, var(--text) 7%, transparent) !important;
+}
+html[data-theme='light'] :is(.er-receipt-check.er-receipt-check, .reconnect-panel.reconnect-panel) { background: var(--bg-card-solid) !important; }
+
+.er-receipt-check.er-receipt-check > header,
+.reconnect-panel.reconnect-panel > .reconnect-panel-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 20px 16px 0 var(--popup-inset);
+  border: 0 !important;
+}
+:is(.er-receipt-check > header, .reconnect-panel-header) h2 {
+  margin: 0;
+  padding-block-start: 2px;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 26px;
+  letter-spacing: -0.012em;
+  color: var(--text);
+}
+.reconnect-panel-header p { margin: 4px 0 0; font-size: 14px; line-height: 20px; color: var(--text-dim); }
+/* A tile beside the title is for a destructive prompt only. */
+:is(.er-receipt-check, .reconnect-panel) :is(.er-receipt-mark, .reconnect-panel-icon) { display: none; }
+:is(.er-receipt-check > header, .reconnect-panel-header) > button:last-child {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 30px;
+  block-size: 30px;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin-inline-start: auto;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: none;
+  color: var(--text-dim);
+}
+:is(.er-receipt-check > header, .reconnect-panel-header) > button:last-child:hover:not(:disabled) { border-color: var(--border); background: var(--bg-card-hover); color: var(--text); }
+.er-receipt-check .er-receipt-results { padding: 14px var(--popup-inset) 20px; }
+.er-receipt-check p { font-size: 14px; line-height: 20px; color: var(--text-dim); }
+
+.er-receipt-check.er-receipt-check > footer,
+.reconnect-panel.reconnect-panel > .reconnect-panel-footer {
+  padding: 14px var(--popup-inset);
+  border: 0 !important;
+  border-block-start: 1px solid var(--border) !important;
+  background: color-mix(in srgb, var(--bg-input) 60%, transparent);
+  font-size: 13px;
+}
+:is(.er-receipt-check > footer, .reconnect-panel-footer) .btn { min-block-size: 36px; padding-inline: 18px; border-radius: 10px; font-size: 13.5px; }
+:is(.er-receipt-check > footer, .reconnect-panel-footer) .btn-primary { background: var(--accent-fill); color: #fff; }
+:is(.er-receipt-check > footer, .reconnect-panel-footer) .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-fill) 88%, #fff); }
+:is(.er-receipt-check > footer, .reconnect-panel-footer) .btn-primary:disabled { opacity: 0.45; }
+
+/* A note inside a pop-up is one line with its icon, no box. */
+.sy-dialog .sy-notice { padding: 0; border: 0; border-radius: 0; background: none; }
+
+/* Field labels in the relay and recovery pop-ups: plain words. */
+:is(.nw-modal, .reconnect-panel) .field-label { font-size: 13px; font-weight: 400; letter-spacing: normal; text-transform: none; color: var(--text-dim); }
+
+/* The country list fills its card; the header keeps the shared title row. */
+.hz-country-dialog > .card-header { padding-block-end: 12px; }
+/* Name with a flag in a list (standard): flag 20 wide, 8 before the name, the column title starts where the flag ends; numbers at the end. */
+.hz-country-dialog.hz-country-dialog :is(td, th) { text-align: end; padding-inline: var(--popup-inset); }
+.hz-country-dialog.hz-country-dialog :is(td, th):first-child { text-align: start; }
+.hz-country-dialog.hz-country-dialog thead th:first-child { padding-inline-start: calc(var(--popup-inset) + 28px); }
+.hz-country-name { display: flex; align-items: center; gap: 8px; min-inline-size: 0; }
+.hz-country-name > :first-child { flex: none; inline-size: 20px; }

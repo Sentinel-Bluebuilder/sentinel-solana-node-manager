@@ -3,7 +3,10 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS, DEFAULT_RPC_POOL } from './chain';
-import { httpRpcHostAllowed } from './validate';
+import { log } from './logger';
+import { inTurn, writeWholeFile } from './atomic-file';
+import { POLL_DEFAULTS, POLL_JOBS, POLL_JOB_NAMES, pollJobOf } from '../../shared/poll';
+import { isValidRpcUrl, maskRpcUrl, unmaskRpcUrls } from '../../shared/rpc-url';
 import { NODE_IMAGE_SOURCES, type AppSettings, type NodeImageSource } from '../../shared/types';
 
 let cache: AppSettings | null = null;
@@ -44,15 +47,13 @@ function defaults(): AppSettings {
     stopNodesOnQuit: false,
     trayHintShown: false,
     stopCliServerOnQuit: true,
-    walletRefreshIntervalSec: 60,
-    nodeRefreshIntervalSec: 60,
+    screenInspection: false,
+    rpcMaxPerSecond: 0,
+    ...POLL_DEFAULTS,
   };
 }
 
-const WALLET_REFRESH_MIN_SEC = 10;
-const WALLET_REFRESH_MAX_SEC = 600;
-const NODE_REFRESH_MIN_SEC = 15;
-const NODE_REFRESH_MAX_SEC = 600;
+const RPC_PER_SECOND_MAX = 50;
 const PRIORITY_FEE_MAX = 10_000_000;
 
 function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -61,27 +62,51 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
+const backupFile = () => `${file()}.bak`;
+
+async function readSettingsFile(from: string): Promise<Partial<AppSettings>> {
+  const parsed = JSON.parse(await fs.readFile(from, 'utf8')) as Partial<AppSettings> | null;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a settings object');
+  return parsed;
+}
+
+/**
+ * The saved settings. A damaged file (power loss, full disk) is kept aside and the copy of the last save is
+ * used: before, the app silently started on defaults and the next save overwrote the damaged file.
+ */
+async function readSettingsOrBackup(): Promise<Partial<AppSettings>> {
+  try {
+    return await readSettingsFile(file());
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw err;
+    log.warn('settings.json unreadable, using the copy of the last save', { err: (err as Error).message });
+    const kept = `${file()}.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+    await fs.copyFile(file(), kept).catch((e: unknown) => log.warn('could not keep the damaged settings.json', { err: String(e) }));
+    const restored = await readSettingsFile(backupFile());
+    await fs.copyFile(backupFile(), file()).catch((e: unknown) => log.warn('could not put settings.json back', { err: String(e) }));
+    return restored;
+  }
+}
+
 export async function getSettings(): Promise<AppSettings> {
   if (cache) return cache;
   try {
-    const raw = await fs.readFile(file(), 'utf8');
-    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const parsed = await readSettingsOrBackup();
     cache = { ...defaults(), ...parsed };
     // Normalize: strip empty strings from rpc pool, drop any non-https
     // entries (and any non-loopback http) — defence against a hand-edited
-    // settings.json. isValidRpcUrl is defined later but lifted here at runtime.
+    // settings.json.
     cache.rpcUrls = (Array.isArray(cache.rpcUrls) ? cache.rpcUrls : [])
       .filter((u): u is string => typeof u === 'string')
       .filter((u) => u && u.trim())
       .map((u) => u.trim())
       .filter(isValidRpcUrl);
     if (cache.rpcUrls.length === 0) cache.rpcUrls = [...DEFAULT_RPC_POOL];
-    cache.walletRefreshIntervalSec = clampInt(
-      cache.walletRefreshIntervalSec,
-      WALLET_REFRESH_MIN_SEC,
-      WALLET_REFRESH_MAX_SEC,
-      defaults().walletRefreshIntervalSec,
-    );
+    for (const job of POLL_JOB_NAMES) {
+      const { key, min, max, def } = POLL_JOBS[job];
+      cache[key] = clampInt(cache[key], min, max, def);
+    }
+    cache.rpcMaxPerSecond = clampInt(cache.rpcMaxPerSecond, 0, RPC_PER_SECOND_MAX, 0);
     const d = defaults();
     for (const k of BOOLEAN_KEYS) {
       if (typeof cache[k] !== 'boolean') (cache as unknown as Record<string, unknown>)[k] = d[k];
@@ -91,15 +116,9 @@ export async function getSettings(): Promise<AppSettings> {
     if (!NODE_IMAGE_SOURCES.includes(cache.nodeImageSource)) cache.nodeImageSource = d.nodeImageSource;
     if (typeof cache.upstreamDir !== 'string' || !cache.upstreamDir.trim()) cache.upstreamDir = d.upstreamDir;
     if (typeof cache.dockerSocket !== 'string') cache.dockerSocket = d.dockerSocket;
-    cache.nodeRefreshIntervalSec = clampInt(
-      cache.nodeRefreshIntervalSec,
-      NODE_REFRESH_MIN_SEC,
-      NODE_REFRESH_MAX_SEC,
-      defaults().nodeRefreshIntervalSec,
-    );
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      process.stderr.write(`settings.json unreadable, using defaults: ${(err as Error).message}\n`);
+      log.warn('settings could not be read, using defaults', { err: (err as Error).message });
     }
     cache = defaults();
   }
@@ -120,8 +139,9 @@ const ALLOWED_SETTINGS_KEYS: ReadonlySet<keyof AppSettings> = new Set([
   'stopNodesOnQuit',
   'trayHintShown',
   'stopCliServerOnQuit',
-  'walletRefreshIntervalSec',
-  'nodeRefreshIntervalSec',
+  'screenInspection',
+  'rpcMaxPerSecond',
+  ...POLL_JOB_NAMES.map((j) => POLL_JOBS[j].key),
 ]);
 
 const BOOLEAN_KEYS: ReadonlyArray<keyof AppSettings> = [
@@ -130,15 +150,22 @@ const BOOLEAN_KEYS: ReadonlyArray<keyof AppSettings> = [
   'stopNodesOnQuit',
   'trayHintShown',
   'stopCliServerOnQuit',
+  'screenInspection',
 ];
 
 function sameValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** A refused value as the message shows it: short ones as typed, a long one by its length (H5: 5,000 characters echoed). */
+function shownValue(value: unknown): string {
+  const text = JSON.stringify(value) ?? String(value);
+  return text.length <= 60 ? text : `a value of ${text.length} characters`;
+}
+
 function wholeNumberIn(key: string, value: unknown, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
-    throw new Error(`${key} must be a whole number from ${min} to ${max} (got ${JSON.stringify(value)}).`);
+    throw new Error(`The setting ${key} must be a whole number from ${min} to ${max} (got ${shownValue(value)}).`);
   }
   return value;
 }
@@ -152,24 +179,24 @@ async function checkUpstreamDir(dir: string): Promise<void> {
     if (st.isDirectory()) return;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT' && (err as NodeJS.ErrnoException).code !== 'ENOTDIR') {
-      throw new Error(`upstreamDir "${dir}" cannot be read: ${(err as Error).message}`);
+      throw new Error(`The folder "${dir}" cannot be read: ${(err as Error).message}`);
     }
   }
-  throw new Error(`upstreamDir "${dir}" is not a node source folder: it has no ${UPSTREAM_MARKER}/ folder inside.`);
+  throw new Error(`The folder "${dir}" is not a node source folder: it has no ${UPSTREAM_MARKER} folder inside.`);
 }
 
 async function checkDockerSocket(sock: string): Promise<void> {
   if (process.platform === 'win32') {
     if (/^(\/\/|\\\\)\.(\/|\\)pipe(\/|\\)[^\s/\\]+$/.test(sock)) return;
-    throw new Error(`dockerSocket "${sock}" must be a named pipe such as //./pipe/docker_engine.`);
+    throw new Error(`The Docker socket "${sock}" must be a named pipe such as //./pipe/docker_engine.`);
   }
   let isSocket = false;
   try {
     isSocket = (await fs.stat(sock)).isSocket();
   } catch (err) {
-    throw new Error(`dockerSocket "${sock}" cannot be used: ${(err as Error).message}`);
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`The Docker socket "${sock}" cannot be used: ${(err as Error).message}`);
   }
-  if (!isSocket) throw new Error(`dockerSocket "${sock}" is not a socket file.`);
+  if (!isSocket) throw new Error(`There is no Docker socket at "${sock}".`);
 }
 
 /**
@@ -191,28 +218,30 @@ async function checkSettingsPatch(raw: unknown, current: AppSettings): Promise<P
       throw new Error(`Unknown setting "${key}". Known settings: ${[...ALLOWED_SETTINGS_KEYS].join(', ')}.`);
     }
     if (BOOLEAN_KEYS.includes(k)) {
-      if (typeof value !== 'boolean') throw new Error(`${key} must be true or false (got ${JSON.stringify(value)}).`);
+      if (typeof value !== 'boolean') throw new Error(`The setting ${key} must be true or false (got ${shownValue(value)}).`);
       out[k] = value;
     } else if (k === 'rpcUrls') {
       if (!Array.isArray(value) || value.some((u) => typeof u !== 'string')) {
         throw new Error('rpcUrls must be a list of URLs, e.g. ["https://api.devnet.solana.com"].');
       }
-      const urls = (value as string[]).map((u) => u.trim()).filter(Boolean);
+      const urls = unmaskRpcUrls((value as string[]).map((u) => u.trim()).filter(Boolean), current.rpcUrls);
+      if (sameValue(urls, current.rpcUrls)) continue;
       const bad = urls.filter((u) => !isValidRpcUrl(u));
       if (bad.length) {
-        throw new Error(`RPC URL not accepted: ${bad.join(', ')}. Use https:// (http:// only for localhost or a private-network address), with no spaces or quotes.`);
+        throw new Error(`RPC URL not accepted: ${bad.map(maskRpcUrl).join(', ')}. Use https:// (http:// only for localhost or a private-network address), with no spaces or quotes.`);
       }
       // An empty list means "use the default pool".
       out[k] = urls.length ? urls : [...DEFAULT_RPC_POOL];
     } else if (k === 'priorityFeeMicroLamports') {
       out[k] = wholeNumberIn(key, value, 0, PRIORITY_FEE_MAX);
-    } else if (k === 'walletRefreshIntervalSec') {
-      out[k] = wholeNumberIn(key, value, WALLET_REFRESH_MIN_SEC, WALLET_REFRESH_MAX_SEC);
-    } else if (k === 'nodeRefreshIntervalSec') {
-      out[k] = wholeNumberIn(key, value, NODE_REFRESH_MIN_SEC, NODE_REFRESH_MAX_SEC);
+    } else if (k === 'rpcMaxPerSecond') {
+      out[k] = wholeNumberIn(key, value, 0, RPC_PER_SECOND_MAX);
+    } else if (pollJobOf(k)) {
+      const { min, max } = POLL_JOBS[pollJobOf(k)!];
+      out[k] = wholeNumberIn(key, value, min, max);
     } else if (k === 'nodeImageSource') {
       if (!NODE_IMAGE_SOURCES.includes(value as NodeImageSource)) {
-        throw new Error(`nodeImageSource must be one of ${NODE_IMAGE_SOURCES.join(', ')} (got ${JSON.stringify(value)}).`);
+        throw new Error(`nodeImageSource must be one of ${NODE_IMAGE_SOURCES.join(', ')} (got ${shownValue(value)}).`);
       }
       out[k] = value;
     } else if (k === 'upstreamDir') {
@@ -225,7 +254,8 @@ async function checkSettingsPatch(raw: unknown, current: AppSettings): Promise<P
         try {
           await checkUpstreamDir(fallback);
         } catch (err) {
-          throw new Error(`upstreamDir "" means the default folder, and ${(err as Error).message.replace(/^upstreamDir /, '')} Choose the folder that holds the node source instead.`);
+          log.debug('default source folder refused', { err: (err as Error).message });
+          throw new Error('The default folder is not a node source folder on this computer. Choose the folder that holds the node source.');
         }
         out[k] = fallback;
       } else {
@@ -242,33 +272,26 @@ async function checkSettingsPatch(raw: unknown, current: AppSettings): Promise<P
   return out as Partial<AppSettings>;
 }
 
-function isValidRpcUrl(raw: string): boolean {
-  // The URL is written verbatim into TOML config files: no whitespace, quotes or control chars.
-  if (/[\s'"\u0000-\u001f\u007f]/.test(raw)) return false;
-  let parsed: URL;
-  try {
-    parsed = new URL(raw);
-  } catch (err) {
-    process.stderr.write(`invalid RPC URL dropped from settings: ${(err as Error).message}\n`);
-    return false;
-  }
-  if (parsed.protocol === 'https:') return true;
-  // http:// only for loopback and private-network addresses (httpRpcHostAllowed) — never
-  // for public hosts: plaintext RPC over the open network leaks signed TXs and queries.
-  if (parsed.protocol === 'http:') return httpRpcHostAllowed(parsed.hostname);
-  return false;
+/**
+ * One change at a time, each from the settings the one before it left: two at once (a Docker socket check takes a
+ * moment) both started from the same settings and the second dropped the first's change (round 3, P3).
+ */
+export function updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+  return inTurn('settings', async () => {
+    const current = await getSettings();
+    const safe = await checkSettingsPatch(patch, current);
+    const next: AppSettings = { ...current, ...safe };
+    cache = next;
+    const text = JSON.stringify(next, null, 2);
+    await writeWholeFile(file(), text);
+    await writeWholeFile(backupFile(), text).catch((err: unknown) => log.warn('settings copy not written', { err: String(err) }));
+    emitter.emit('changed', next);
+    return next;
+  });
 }
 
-export async function updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
-  const current = await getSettings();
-  const safe = await checkSettingsPatch(patch, current);
-  const next: AppSettings = { ...current, ...safe };
-  cache = next;
-  await fs.mkdir(path.dirname(file()), { recursive: true });
-  await fs.writeFile(file(), JSON.stringify(next, null, 2), 'utf8');
-  emitter.emit('changed', next);
-  return next;
-}
+/** Settings for the window: it never gets an RPC key (src/shared/rpc-url.ts). */
+export const maskedSettings = (s: AppSettings): AppSettings => ({ ...s, rpcUrls: s.rpcUrls.map(maskRpcUrl) });
 
 /** Settings safe to export: RPC URLs lose query strings / path tokens (API keys). */
 export function redactSettings(s: AppSettings): AppSettings {

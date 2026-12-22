@@ -1,0 +1,39 @@
+/* ─── Right-to-left languages (Arabic, Persian) ───
+   The stylesheets use start/end, so most of the window mirrors by itself. Only what CSS cannot mirror is here. */
+
+[dir='rtl'] [data-directional] { scale: -1 1; }
+/* The icon font sets its own direction, which would put every start/end offset on the wrong side. */
+[dir='rtl'] [class*='material-symbols-'] { direction: rtl; }
+
+/* Keys, addresses, commands and logs are always written left to right. */
+[dir='rtl'] :is(pre, code, kbd, .mono, .mono-inline, .mono-tag, .font-mono, .input-mono, .sy-mono, .sy-code):not(td, th) {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+/* A log line starts on the side of its own language. */
+[dir='rtl'] pre { unicode-bidi: plaintext; }
+[dir='rtl'] pre.cli-intro { direction: rtl; unicode-bidi: isolate; }
+/* A hint inside an empty address field is a sentence. */
+[dir='rtl'] :is(.input-mono, .mono-inline, .font-mono):placeholder-shown { direction: rtl; }
+[dir='rtl'] :is(.input-mono, .mono-inline, .font-mono)::placeholder { font-family: var(--font-ui) !important; }
+
+/* Movement along the reading direction */
+[dir='rtl'] .switch-on .switch-thumb { transform: translateX(-13px); }
+[dir='rtl'] :is(.hz-callout, .hz-row, .hz-tile):hover .hz-arrow { transform: translateX(-4px); }
+[dir='rtl'] button.sy-row:hover .sy-row-act .material-symbols-outlined { transform: translateX(-2px); }
+[dir='rtl'] .hz-bar > i { transform-origin: right; }
+
+/* Backgrounds that leave room for text on the starting side */
+[dir='rtl'] :is(.hz-fade, .hz-grid, .wl-account::before, .wl-account::after) { transform: scaleX(-1); }
+[dir='rtl'] :is(select.field-input, select.input) { background-position: 11px 52%, 16px 52%; }
+
+/* Bubbles placed by an anchor */
+[dir='rtl'] .info-tip-left .info-tip-bubble {
+  left: clamp(8px, calc(anchor(right) - var(--tip-width)), calc(100vw - var(--tip-width) - 8px));
+}
+[dir='rtl'] .info-tip-right .info-tip-bubble {
+  left: clamp(8px, anchor(left), calc(100vw - var(--tip-width) - 8px));
+}
+
+/* Joined letters break apart when spaced, and neither script has capitals. */
+[dir='rtl'] :not(pre, code) { letter-spacing: 0 !important; }

@@ -50,7 +50,8 @@ export type NodeRef =
 export function resolveNodeRef(ref: string, nodes: readonly DeployedNode[]): NodeRef {
   if (UUID_RE.test(ref)) {
     const node = nodes.find((n) => n.id === ref);
-    if (!node) throw new Error(`Node ${ref} not found.`);
+    // `nodes` is the connected wallet's own list: the same words as every other node command.
+    if (!node) throw new Error('Node not found in the connected wallet.');
     return { kind: 'managed', node };
   }
   if (isChainAddress(ref)) {

@@ -8,9 +8,18 @@
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Sentinel Node Manager</title>
+    <style>
+      .boot-pending { height: 100vh; display: grid; place-items: center; align-content: center; gap: 12px; }
+      .boot-pending-ring { width: 28px; height: 28px; border-radius: 50%; border: 3px solid rgba(138, 147, 166, 0.25);
+        border-top-color: rgba(138, 147, 166, 0.9); animation: boot-pending-spin 0.9s linear infinite; }
+      .boot-pending-label { font-size: 13px; color: rgb(138, 147, 166); }
+      @keyframes boot-pending-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .boot-pending-ring { animation-duration: 2.7s; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Shown until React mounts and replaces it (same markup as components/BootPending.tsx). -->
+    <div id="root"><div class="boot-pending loading-region" role="status" aria-busy="true" aria-label="Loading"><span class="boot-pending-ring" aria-hidden="true"></span></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -1,20 +1,39 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { DataViewport } from '../components/DataViewport';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { keptAnswer, useKeptState } from '../lib/kept-answers';
 import { PageHeader } from '../components/PageHeader';
 import { MIcon } from '../components/MIcon';
 import { useApp } from '../store/app';
-import { fmtDVPN, relativeTime, shortAddr } from '../lib/format';
-import { KIND_ICON, KIND_TONE } from '../lib/events';
+import { fmtDVPNExact, fmtSol, shortAddr } from '../lib/format';
+import { KIND_TONE } from '../lib/events';
+import { TablePager, usePager } from '../components/TablePager';
 import type { AppEvent, EventKind } from '../../../shared/types';
+import './nodes.css';
+import './activity.css';
+import { type Msg, intlLocale, msg, numberFormat, rich, t } from '../i18n';
 
-const KIND_GROUPS: { id: string; label: string; kinds: EventKind[] }[] = [
+const PAGE_SIZE_KEY = 'activity.pageSize';
+const count = numberFormat({ maximumFractionDigits: 0 });
+
+const compactTable = () => window.matchMedia('(max-width: 1200px)');
+
+function subscribeToTableWidth(onChange: () => void) {
+  const media = compactTable();
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+}
+
+const showTypeColumn = () => !compactTable().matches;
+
+const KIND_GROUPS: { id: string; label: Msg; kinds: EventKind[] }[] = [
   {
     id: 'deploy',
-    label: 'Deployments',
+    label: msg('Deployments'),
     kinds: ['deploy-started', 'deploy-succeeded', 'deploy-failed'],
   },
   {
     id: 'node',
-    label: 'Node lifecycle',
+    label: msg('Node lifecycle'),
     kinds: [
       'node-started',
       'node-stopped',
@@ -23,63 +42,62 @@ const KIND_GROUPS: { id: string; label: string; kinds: EventKind[] }[] = [
       'node-online',
       'node-unreachable',
       'node-registered',
-      'specs-reported',
-      'specs-publish-failed',
     ],
   },
   {
     id: 'wallet',
-    label: 'Wallet',
+    label: msg('Wallet'),
     kinds: ['wallet-created', 'wallet-restored', 'wallet-logout', 'balance-refreshed', 'store-recovered', 'nodes-recovered'],
   },
   {
     id: 'chain',
-    label: 'On chain',
-    kinds: ['node-repriced', 'node-protocol-changed', 'node-hns-changed', 'node-redeemed', 'node-delisted', 'node-closed', 'bond-withdrawn', 'funds-swept'],
+    label: msg('On chain'),
+    kinds: ['specs-reported', 'specs-publish-failed', 'node-repriced', 'node-protocol-changed', 'node-hns-changed', 'node-redeemed', 'node-delisted', 'node-closed', 'bond-withdrawn', 'funds-swept'],
   },
   {
     id: 'withdraw',
-    label: 'Withdrawals',
-    kinds: ['withdraw-sent', 'withdraw-failed'],
+    label: msg('Transfers'),
+    kinds: ['withdraw-sent', 'withdraw-failed', 'withdraw-unsure'],
   },
   {
     id: 'test',
-    label: 'Test sessions',
+    label: msg('Test sessions'),
     kinds: ['node-test-passed', 'node-test-failed'],
   },
 ];
 
-const KIND_LABEL: Record<EventKind, string> = {
-  'wallet-created': 'Wallet created',
-  'wallet-restored': 'Wallet restored',
-  'wallet-logout': 'Wallet logout',
-  'deploy-started': 'Deploy started',
-  'deploy-succeeded': 'Deploy succeeded',
-  'deploy-failed': 'Deploy failed',
-  'node-started': 'Node started',
-  'node-stopped': 'Node stopped',
-  'node-restarted': 'Node restarted',
-  'node-removed': 'Node removed',
-  'node-unreachable': 'Node unreachable',
-  'node-online': 'Node online',
-  'node-registered': 'Node registered',
-  'specs-reported': 'Specs reporting',
-  'specs-publish-failed': 'Specs publish failed',
-  'withdraw-sent': 'Withdraw sent',
-  'withdraw-failed': 'Withdraw failed',
-  'balance-refreshed': 'Balance refreshed',
-  'node-repriced': 'Prices updated',
-  'node-protocol-changed': 'Protocol changed',
-  'node-hns-changed': 'HNS resolver',
-  'node-redeemed': 'Vouchers redeemed',
-  'node-delisted': 'Node delisted',
-  'node-closed': 'Node closed (unbonding)',
-  'bond-withdrawn': 'Bond returned',
-  'funds-swept': 'Node key swept',
-  'node-test-passed': 'Test session passed',
-  'node-test-failed': 'Test session failed',
-  'store-recovered': 'App data recovered',
-  'nodes-recovered': 'Nodes recovered',
+const KIND_LABEL: Record<EventKind, Msg> = {
+  'wallet-created': msg('Wallet created'),
+  'wallet-restored': msg('Wallet restored'),
+  'wallet-logout': msg('Wallet logout'),
+  'deploy-started': msg('Deploy started'),
+  'deploy-succeeded': msg('Deploy succeeded'),
+  'deploy-failed': msg('Deploy failed'),
+  'node-started': msg('Node started'),
+  'node-stopped': msg('Node stopped'),
+  'node-restarted': msg('Node restarted'),
+  'node-removed': msg('Node removed'),
+  'node-unreachable': msg('Node down'),
+  'node-online': msg('Node online'),
+  'node-registered': msg('Node registered'),
+  'specs-reported': msg('Specs reporting'),
+  'specs-publish-failed': msg('Specs publish failed'),
+  'withdraw-sent': msg('Transfer'),
+  'withdraw-failed': msg('Transfer failed'),
+  'withdraw-unsure': msg('Transfer not confirmed'),
+  'balance-refreshed': msg('Balance refreshed'),
+  'node-repriced': msg('Prices updated'),
+  'node-protocol-changed': msg('Protocol changed'),
+  'node-hns-changed': msg('HNS resolver'),
+  'node-redeemed': msg('Vouchers redeemed'),
+  'node-delisted': msg('Node delisted'),
+  'node-closed': msg('Node closed (unbonding)'),
+  'bond-withdrawn': msg('Bond returned'),
+  'funds-swept': msg('Node key swept'),
+  'node-test-passed': msg('Test session passed'),
+  'node-test-failed': msg('Test session failed'),
+  'store-recovered': msg('App data recovered'),
+  'nodes-recovered': msg('Nodes recovered'),
 };
 
 const TONE_COLOR: Record<'ok' | 'err' | 'warn' | 'accent', string> = {
@@ -89,14 +107,21 @@ const TONE_COLOR: Record<'ok' | 'err' | 'warn' | 'accent', string> = {
   accent: 'var(--accent)',
 };
 
-export function Activity() {
-  const { nodes, navigate, route } = useApp();
+const emptyEvents: AppEvent[] = [];
+
+export function Activity({ scopeId, kinds, unavailable = false }: { scopeId?: string; kinds?: EventKind[]; unavailable?: boolean } = {}) {
+  const { nodes, navigate, route, walletEpoch } = useApp();
+  const showType = useSyncExternalStore(subscribeToTableWidth, showTypeColumn);
+  const columnCount = showType ? 6 : 5;
   const initial =
     route.name === 'activity'
       ? { kinds: route.kinds, nodeId: route.nodeId }
-      : { kinds: undefined, nodeId: undefined };
-  const [events, setEvents] = useState<AppEvent[]>([]);
-  const [loading, setLoading] = useState(true);
+      : { kinds, nodeId: undefined };
+  // The last list shows at once after a reload or a return here, and is read again underneath (screen audit 2026-12-16).
+  const eventsKey = `events:${scopeId ?? 'all'}`;
+  const [records, setEvents] = useKeptState<AppEvent[]>(eventsKey, []);
+  const events = unavailable ? emptyEvents : records;
+  const [loading, setLoading] = useState(() => !unavailable && keptAnswer(eventsKey) === undefined);
   const [search, setSearch] = useState('');
   const [nodeId, setNodeId] = useState<'all' | string>(initial.nodeId ?? 'all');
   const [enabledKinds, setEnabledKinds] = useState<Set<EventKind>>(
@@ -108,28 +133,47 @@ export function Activity() {
       ),
   );
 
-  const firstLoadRef = useRef(true);
-  const cancelledRef = useRef(false);
+  const hasRead = useRef(keptAnswer(eventsKey) !== undefined);
+  const latestRead = useRef(0);
+  const [failed, setFailed] = useState(false);
   const load = useCallback(async () => {
-    if (firstLoadRef.current) setLoading(true);
+    if (unavailable) return;
+    const request = ++latestRead.current;
+    const current = () => latestRead.current === request && useApp.getState().walletEpoch === walletEpoch;
+    if (!hasRead.current) setLoading(true);
     try {
-      const next = await window.api.events.list(500);
-      if (!cancelledRef.current) setEvents(next);
+      const next = await window.api.events.list(5000);
+      if (current()) {
+        hasRead.current = true;
+        setEvents(scopeId ? next.filter((event) => event.relatedNodeId === scopeId) : next);
+        setFailed(false);
+      }
+    } catch (err) {
+      console.warn('activity could not be read', err);
+      if (current()) setFailed(true);
     } finally {
-      if (firstLoadRef.current && !cancelledRef.current) setLoading(false);
-      firstLoadRef.current = false;
+      if (current()) setLoading(false);
     }
-  }, []);
+  }, [scopeId, unavailable, walletEpoch, setEvents]);
 
   useEffect(() => {
-    cancelledRef.current = false;
+    if (unavailable) return;
     void load();
-    const off = window.api.events.onChanged(() => void load());
+    // A batch deploy adds events many times a second: reload at most once a second, not per event.
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const off = window.api.events.onChanged(() => {
+      if (timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        void load();
+      }, 1000);
+    });
     return () => {
-      cancelledRef.current = true;
+      latestRead.current++;
+      if (timer) clearTimeout(timer);
       off();
     };
-  }, [load]);
+  }, [load, unavailable]);
 
   const nodeNameById = useMemo(() => {
     const m = new Map<string, string>();
@@ -139,28 +183,6 @@ export function Activity() {
 
   const allKinds = useMemo(() => KIND_GROUPS.flatMap((g) => g.kinds), []);
   const allOn = enabledKinds.size === allKinds.length;
-  const noneOn = enabledKinds.size === 0;
-
-  const toggleKind = (k: EventKind) => {
-    setEnabledKinds((prev) => {
-      const next = new Set(prev);
-      if (next.has(k)) next.delete(k);
-      else next.add(k);
-      return next;
-    });
-  };
-
-  const toggleGroup = (groupId: string) => {
-    const group = KIND_GROUPS.find((g) => g.id === groupId);
-    if (!group) return;
-    setEnabledKinds((prev) => {
-      const next = new Set(prev);
-      const allInGroupOn = group.kinds.every((k) => next.has(k));
-      if (allInGroupOn) for (const k of group.kinds) next.delete(k);
-      else for (const k of group.kinds) next.add(k);
-      return next;
-    });
-  };
 
   const setAll = (on: boolean) => {
     setEnabledKinds(on ? new Set(allKinds) : new Set());
@@ -177,7 +199,7 @@ export function Activity() {
           e.title,
           e.subtitle,
           e.kind,
-          KIND_LABEL[e.kind],
+          t(KIND_LABEL[e.kind]),
           e.txHash ?? '',
           moniker,
         ]
@@ -201,7 +223,7 @@ export function Activity() {
         e.title,
         e.subtitle,
         e.kind,
-        KIND_LABEL[e.kind],
+        t(KIND_LABEL[e.kind]),
         e.txHash ?? '',
         moniker,
       ]
@@ -214,498 +236,305 @@ export function Activity() {
   const totalShown = filtered.length;
   const totalAll = events.length;
 
+  // Which type chip is on: all kinds, exactly one group's kinds, or a custom set (from a link).
+  const activeGroup = allOn
+    ? 'all'
+    : (KIND_GROUPS.find(
+        (g) => g.kinds.length === enabledKinds.size && g.kinds.every((k) => enabledKinds.has(k)),
+      )?.id ?? 'custom');
+  // Until the first list arrives a count is unknown: the chips said 0 and then 120 / 3072 (god mode
+  // VISIBLE_VALUE_REWRITTEN, 2026-12-17).
+  const groupCount = (kinds: EventKind[]) => loading || (!hasRead.current && failed) ? '—'
+    : count.format(kinds.reduce((n, k) => n + (kindCounts.get(k) ?? 0), 0));
+  const filtersOn = search.trim() !== '' || nodeId !== 'all' || !allOn;
+  const clearFilters = () => {
+    setSearch('');
+    setNodeId('all');
+    setAll(true);
+  };
+
+  // ─── Pagination (same footer as My Nodes) ───
+  const pager = usePager(totalShown, PAGE_SIZE_KEY);
+  const { setPage } = pager;
+  useEffect(() => {
+    setPage(0);
+  }, [search, nodeId, enabledKinds, setPage]);
+  const pageDays = groupByDay(filtered.slice(pager.rowStart, pager.rowEnd));
+  const fitTen = !scopeId && pager.pageSize === 10;
+  // The count beside a day is the whole day's, also when its events go on on the next page.
+  const perDay = useMemo(() => new Map(groupByDay(filtered).map(([day, list]) => [day, list.length])), [filtered]);
+  const openNode = (id: string) => navigate({ name: 'node-details', id });
+
   return (
-    <div className="flex flex-col gap-3">
-      <PageHeader
-        title="Activity"
-        subtitle="Every wallet, deploy, node, on-chain and test event from this device. Search by node, filter by type."
+    <div className={scopeId ? 'data-page data-page-fit gap-3' : 'ac-page data-page data-page-fit gap-3'}>
+      {!scopeId && <PageHeader
+        title={t('Activity')}
+        subtitle={t('Everything this app has done: deploys, nodes, wallet and tests.')}
         right={
           <button className="btn btn-secondary" onClick={() => void load()} disabled={loading}>
             <MIcon name="refresh" size={14} />
-            {loading ? 'Loading…' : 'Refresh'}
+            {loading ? t('Loading') : t('Refresh')}
           </button>
         }
-      />
+      />}
 
-      <div className="grid grid-cols-12 gap-3" style={{ height: 'calc(100vh - 180px)' }}>
-        {/* Filters */}
-        <div className="col-span-12 lg:col-span-4 card flex flex-col overflow-hidden">
-          <div className="card-header">
-            <div className="card-title flex items-center gap-2">
-              <MIcon name="filter_alt" size={14} />
-              Filters
-            </div>
-            <div className="text-[10px]" style={{ color: 'var(--text-dim)' }}>
-              {totalShown} / {totalAll}
-            </div>
-          </div>
-          <div className="card-body flex flex-col gap-4 overflow-auto flex-1 min-h-0">
-            <div>
-              <div className="field-label">Search</div>
-              <div className="relative">
-                <input
-                  className="field-input mono-inline pr-7"
-                  placeholder="moniker, tx hash, title…"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-                {search && (
-                  <button
-                    type="button"
-                    className="absolute right-2 top-1/2 -translate-y-1/2"
-                    style={{ color: 'var(--text-dim)' }}
-                    onClick={() => setSearch('')}
-                    title="Clear search"
-                  >
-                    <MIcon name="close" size={14} />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div>
-              <div className="field-label">Node</div>
-              <select
-                className="field-input"
-                value={nodeId}
-                onChange={(e) => setNodeId(e.target.value)}
-              >
-                <option value="all">All nodes</option>
-                {nodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.moniker}
-                  </option>
-                ))}
-              </select>
-              <div
-                className="text-[10px] mt-1"
-                style={{ color: 'var(--text-dim)' }}
-              >
-                Filters events tagged with a specific node. Wallet-level events
-                (created, restored, balance) are not node-scoped.
-              </div>
-            </div>
-
-            {(() => {
-              const hasSpecsEvent = events.some((e) => e.kind === 'specs-reported');
-              const publishPending = nodes.some((n) => n.specsPublishPending);
-              const onlySpecs =
-                enabledKinds.size === 1 && enabledKinds.has('specs-reported');
-              const disabled = !hasSpecsEvent;
-              const showSpinner = publishPending && !hasSpecsEvent;
-              const toggle = () => {
-                if (disabled) return;
-                if (onlySpecs) setEnabledKinds(new Set(allKinds));
-                else setEnabledKinds(new Set(['specs-reported']));
-              };
-              return (
-                <button
-                  type="button"
-                  onClick={toggle}
-                  disabled={disabled}
-                  aria-disabled={disabled}
-                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors"
-                  style={{
-                    background: disabled
-                      ? 'var(--bg-input)'
-                      : onlySpecs
-                        ? 'color-mix(in srgb, var(--accent) 18%, transparent)'
-                        : 'color-mix(in srgb, var(--accent) 10%, transparent)',
-                    border: disabled
-                      ? '1px solid var(--border)'
-                      : `1px solid color-mix(in srgb, var(--accent) ${onlySpecs ? 55 : 38}%, transparent)`,
-                    borderRadius: 'var(--radius-md)',
-                    color: 'var(--text)',
-                    cursor: disabled ? 'not-allowed' : 'pointer',
-                    opacity: disabled ? 0.7 : 1,
-                  }}
-                  title={
-                    showSpinner
-                      ? 'Broadcasting specs:v1 memo — this toggle will unlock the moment the tx lands.'
-                      : disabled
-                        ? 'No on-chain specs reporting yet — deploy a node so the app broadcasts a specs:v1 memo, then this toggle unlocks.'
-                        : onlySpecs
-                          ? 'Click to restore all transaction-type filters'
-                          : 'Show only on-chain specs reporting events (specs:v1 memos signed by node keys)'
-                  }
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    {showSpinner ? (
-                      <span
-                        aria-hidden
-                        className="ring-spin"
-                        style={{
-                          width: 14,
-                          height: 14,
-                          borderRadius: '50%',
-                          border: '2px solid var(--border)',
-                          borderTopColor: 'var(--accent)',
-                          flexShrink: 0,
-                        }}
-                      />
-                    ) : (
-                      <MIcon name={disabled ? 'lock' : 'memory'} size={14} />
-                    )}
-                    <span className="flex flex-col items-start min-w-0">
-                      <span
-                        className="text-[11px] uppercase tracking-wider font-semibold"
-                        style={{
-                          color:
-                            showSpinner || !disabled ? 'var(--accent)' : 'var(--text-muted)',
-                        }}
-                      >
-                        View Specs Reporting
-                      </span>
-                      <span
-                        className="text-[11px] leading-snug"
-                        style={{ color: 'var(--text-muted)' }}
-                      >
-                        {showSpinner
-                          ? 'Posting on-chain…'
-                          : disabled
-                            ? 'Unlocks after the first specs:v1 broadcast'
-                            : 'On-chain specs:v1 memos only'}
-                      </span>
-                    </span>
-                  </span>
-                  {showSpinner ? (
-                    <span
-                      className="text-[10px] uppercase tracking-wider font-semibold flex-shrink-0"
-                      style={{ color: 'var(--accent)' }}
-                    >
-                      Posting
-                    </span>
-                  ) : disabled ? (
-                    <span
-                      className="text-[10px] uppercase tracking-wider font-semibold flex-shrink-0"
-                      style={{ color: 'var(--text-dim)' }}
-                    >
-                      Locked
-                    </span>
-                  ) : (
-                    <span
-                      className="grid place-items-center flex-shrink-0"
-                      aria-hidden
-                      style={{
-                        width: 30,
-                        height: 18,
-                        borderRadius: 999,
-                        background: onlySpecs ? 'var(--accent)' : 'var(--bg-input)',
-                        border: `1px solid ${onlySpecs ? 'var(--accent)' : 'var(--border)'}`,
-                        transition: 'background 120ms, border-color 120ms',
-                        position: 'relative',
-                      }}
-                    >
-                      <span
-                        style={{
-                          position: 'absolute',
-                          top: 1,
-                          left: onlySpecs ? 13 : 1,
-                          width: 14,
-                          height: 14,
-                          borderRadius: '50%',
-                          background: onlySpecs ? 'var(--bg)' : 'var(--text-dim)',
-                          transition: 'left 120ms',
-                        }}
-                      />
-                    </span>
-                  )}
-                </button>
-              );
-            })()}
-
-            <div className="flex flex-col gap-3">
-              <div className="flex items-center justify-between">
-                <div
-                  className="text-[11px] uppercase tracking-wider font-semibold"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  Transaction types
-                </div>
-                <div className="flex gap-2 text-[10px] uppercase tracking-wider">
-                  <button
-                    type="button"
-                    onClick={() => setAll(true)}
-                    disabled={allOn}
-                    style={{
-                      color: allOn ? 'var(--text-dim)' : 'var(--accent)',
-                      cursor: allOn ? 'default' : 'pointer',
-                    }}
-                  >
-                    All
-                  </button>
-                  <span style={{ color: 'var(--text-dim)' }}>·</span>
-                  <button
-                    type="button"
-                    onClick={() => setAll(false)}
-                    disabled={noneOn}
-                    style={{
-                      color: noneOn ? 'var(--text-dim)' : 'var(--accent)',
-                      cursor: noneOn ? 'default' : 'pointer',
-                    }}
-                  >
-                    None
-                  </button>
-                </div>
-              </div>
-              <div
-                className="flex flex-col overflow-hidden"
-                style={{
-                  border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius-md)',
-                }}
-              >
-                {KIND_GROUPS.map((g, gi) => {
-                  const allInGroupOn = g.kinds.every((k) => enabledKinds.has(k));
-                  const someOn = g.kinds.some((k) => enabledKinds.has(k));
-                  return (
-                    <div key={g.id}>
-                      <button
-                        type="button"
-                        onClick={() => toggleGroup(g.id)}
-                        className="w-full flex items-center justify-between px-3 py-2 text-left transition-colors"
-                        style={{
-                          background: 'var(--bg-input)',
-                          borderTop: gi === 0 ? 'none' : '1px solid var(--border)',
-                          cursor: 'pointer',
-                        }}
-                        title={allInGroupOn ? 'Hide all in group' : 'Show all in group'}
-                      >
-                        <span
-                          className="text-[10px] uppercase tracking-wider font-semibold"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {g.label}
-                        </span>
-                        <span
-                          className="text-[10px]"
-                          style={{
-                            color: allInGroupOn
-                              ? 'var(--text)'
-                              : someOn
-                                ? 'var(--text-muted)'
-                                : 'var(--text-dim)',
-                          }}
-                        >
-                          {g.kinds.filter((k) => enabledKinds.has(k)).length}/
-                          {g.kinds.length}
-                        </span>
-                      </button>
-                      {g.kinds.map((k) => {
-                        const on = enabledKinds.has(k);
-                        const Icon = KIND_ICON[k];
-                        const count = kindCounts.get(k) ?? 0;
-                        return (
-                          <button
-                            key={k}
-                            type="button"
-                            onClick={() => toggleKind(k)}
-                            className="w-full flex items-center gap-2 px-3 py-2 text-left transition-colors"
-                            style={{
-                              borderTop: '1px solid var(--border)',
-                              background: 'transparent',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <span
-                              className="grid place-items-center flex-shrink-0"
-                              style={{
-                                height: 14,
-                                width: 14,
-                                borderRadius: 3,
-                                border: `1px solid ${on ? 'var(--accent)' : 'var(--border)'}`,
-                                background: on ? 'var(--accent)' : 'transparent',
-                                color: 'var(--bg)',
-                              }}
-                            >
-                              {on && <MIcon name="check" size={10} />}
-                            </span>
-                            <Icon
-                              size={13}
-                              weight="regular"
-                              style={{
-                                color: on ? 'var(--text-muted)' : 'var(--text-dim)',
-                                flexShrink: 0,
-                              }}
-                            />
-                            <span
-                              className="text-xs flex-1 truncate"
-                              style={{ color: on ? 'var(--text)' : 'var(--text-muted)' }}
-                            >
-                              {KIND_LABEL[k]}
-                            </span>
-                            {count > 0 && (
-                              <span
-                                className="text-[10px] mono-inline flex-shrink-0"
-                                style={{ color: 'var(--text-dim)' }}
-                              >
-                                {count}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Feed */}
-        <div className="col-span-12 lg:col-span-8 card flex flex-col overflow-hidden">
-          <div className="card-header">
-            <div className="card-title flex items-center gap-2">
-              <MIcon name="history" size={14} />
-              Feed
-            </div>
-            <div className="text-[10px]" style={{ color: 'var(--text-dim)' }}>
-              {totalShown === 0
-                ? 'no matches'
-                : `${totalShown} event${totalShown === 1 ? '' : 's'}`}
-            </div>
-          </div>
-          <div className="overflow-auto flex-1 min-h-0">
-            {loading && events.length === 0 ? (
-              <div className="loading-state">Loading activity…</div>
-            ) : totalShown === 0 ? (
-              <div className="empty-state" style={{ padding: '56px 16px' }}>
-                <MIcon name="inbox" size={28} />
-                <div className="font-semibold" style={{ color: 'var(--text)' }}>
-                  No matching events
-                </div>
-                <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {totalAll === 0
-                    ? 'Deploy a node, sign a withdraw, or refresh your balance to start a trail here.'
-                    : 'Adjust the search, node, or transaction-type filters on the left.'}
-                </div>
-              </div>
-            ) : (
-              <ul className="flex flex-col">
-                {filtered.map((e, idx) => {
-                  const Icon = KIND_ICON[e.kind];
-                  const tone = KIND_TONE[e.kind];
-                  const tint = TONE_COLOR[tone];
-                  const moniker = e.relatedNodeId
-                    ? nodeNameById.get(e.relatedNodeId)
-                    : null;
-                  const ts = new Date(e.timestamp);
-                  const tsAbs = ts.toLocaleString();
-                  return (
-                    <li
-                      key={e.id}
-                      className="flex items-start gap-3 px-4 py-3"
-                      style={{
-                        borderTop:
-                          idx === 0 ? 'none' : '1px solid var(--border)',
-                      }}
-                    >
-                      <div
-                        className="h-8 w-8 rounded-md grid place-items-center flex-shrink-0"
-                        style={{
-                          background: `color-mix(in srgb, ${tint} 15%, transparent)`,
-                          color: tint,
-                        }}
-                      >
-                        <Icon size={16} weight="regular" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline gap-2 flex-wrap">
-                          <span
-                            className="text-sm font-medium"
-                            style={{ color: 'var(--text)' }}
-                          >
-                            {e.title}
-                          </span>
-                          <span
-                            className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded"
-                            style={{
-                              background: 'var(--bg-input)',
-                              border: '1px solid var(--border)',
-                              color: 'var(--text-muted)',
-                            }}
-                          >
-                            {KIND_LABEL[e.kind]}
-                          </span>
-                        </div>
-                        {e.subtitle && (
-                          <div
-                            className="text-xs mt-0.5"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {e.subtitle}
-                          </div>
-                        )}
-                        <div
-                          className="flex items-center flex-wrap gap-x-3 gap-y-1 mt-1.5 text-[11px]"
-                          style={{ color: 'var(--text-dim)' }}
-                        >
-                          <span title={tsAbs}>
-                            <MIcon name="schedule" size={11} /> {relativeTime(e.timestamp)}
-                          </span>
-                          <span className="mono-inline" style={{ color: 'var(--text-muted)' }}>
-                            {tsAbs}
-                          </span>
-                          {moniker && e.relatedNodeId && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                navigate({
-                                  name: 'node-details',
-                                  id: e.relatedNodeId!,
-                                })
-                              }
-                              style={{ color: 'var(--accent)', cursor: 'pointer' }}
-                              title="Open node"
-                            >
-                              <MIcon name="dns" size={11} /> {moniker}
-                            </button>
-                          )}
-                          {typeof e.amountDVPN === 'number' && (
-                            <span
-                              className="mono-inline"
-                              style={{
-                                color:
-                                  e.amountDVPN >= 0
-                                    ? 'var(--green)'
-                                    : 'var(--red)',
-                              }}
-                            >
-                              {e.amountDVPN >= 0 ? '+' : ''}
-                              {fmtDVPN(e.amountDVPN)} tDVPN
-                            </span>
-                          )}
-                          {e.txHash && (
-                            <>
-                              <span
-                                className="mono-inline"
-                                title={e.txHash}
-                                style={{ color: 'var(--text-muted)' }}
-                              >
-                                tx {shortAddr(e.txHash, 8, 6)}
-                              </span>
-                              <a
-                                href={`https://explorer.solana.com/tx/${e.txHash}?cluster=devnet`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title="Open on Solana Explorer (devnet)"
-                                style={{ color: 'var(--accent)' }}
-                              >
-                                <MIcon name="open_in_new" size={11} /> View TX
-                              </a>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+      <div className="ac-card card data-panel overflow-hidden" aria-busy={loading || undefined}>
+        <div className="ac-query-row">
+          <div className="act-search ac-search">
+            <span className="act-search-ic" aria-hidden>
+              <MIcon name="search" size={16} />
+            </span>
+            <input
+              className="field-input"
+              placeholder={t('Search node, transaction or event')}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label={t('Search activity')}
+            />
+            {search && (
+              <button type="button" className="act-clear" onClick={() => setSearch('')} title={t('Clear search')} aria-label={t('Clear search')}>
+                <MIcon name="close" size={14} />
+              </button>
             )}
           </div>
+          {scopeId ? <button className="btn btn-secondary" onClick={() => void load()} disabled={unavailable || loading}>
+            <MIcon name="refresh" size={14} />
+            {loading ? t('Loading') : t('Refresh')}
+          </button> : <label className="nd-protocol">
+            <span>{t('Node')}</span>
+            <select className="field-input name-select" title={nodeNameById.get(nodeId) ?? t('All nodes')} value={nodeId} onChange={(e) => setNodeId(e.target.value)}>
+              <option value="all">{t('All nodes')}</option>
+              {nodes.map((n) => (
+                <option key={n.id} value={n.id}>
+                  {n.moniker}
+                </option>
+              ))}
+            </select>
+          </label>}
         </div>
+        <div className="nd-filters">
+          <div className="nd-hosting ac-types" role="group" aria-label={t('Filter by event type')}>
+            <button type="button" aria-pressed={activeGroup === 'all'} onClick={() => setAll(true)}>
+              {rich('All<0/>', undefined, [<span>{groupCount(allKinds)}</span>])}
+            </button>
+            {KIND_GROUPS.map((g) => (
+              <button type="button" key={g.id} aria-pressed={activeGroup === g.id} onClick={() => setEnabledKinds(new Set(g.kinds))}>
+                {t(g.label)}<span>{groupCount(g.kinds)}</span>
+              </button>
+            ))}
+            {activeGroup === 'custom' && (
+              <button type="button" aria-pressed onClick={() => setAll(true)} title={t('Opened from a link. Click for every type.')}>
+                {rich('{size} types<0/>', { size: enabledKinds.size }, [<span>{totalShown}</span>])}
+              </button>
+            )}
+          </div>
+          {filtersOn && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={clearFilters}>
+              {t('Clear filters')}
+            </button>
+          )}
+        </div>
+
+        {failed && totalAll > 0 && (
+          <div className="card-body flex items-center gap-2" role="status">
+            {t('The activity record could not be read')}
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => void load()}>{t('Retry')}</button>
+          </div>
+        )}
+        <DataViewport key={pager.page + ':' + pager.pageSize} className="ac-scroll overflow-auto" empty={totalShown === 0} fullPage={pager.fullPage}>
+          <table aria-label={t('Activity')} className={`tbl tbl-tall ac-table${fitTen ? ' ac-ten' : ''}${pageDays.length > 1 ? ' ac-multiple-days' : ''}`}>
+            <thead>
+              <tr>
+                <th scope="col" className="ac-time-col">{t('Time')}</th>
+                <th scope="col" className="ac-event-col">{t('Event')}</th>
+                {showType && <th scope="col" className="ac-type-col">{t('Type')}</th>}
+                <th scope="col" className="ac-node-col">{t('Node')}</th>
+                <th scope="col" className="ac-amount-col">{t('Amount')}</th>
+                <th scope="col" className="ac-transaction-col">{t('Transaction')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {totalShown === 0 ? (
+                <tr className="ac-status-row">
+                  <td colSpan={columnCount}>
+                    {loading ? (
+                      <div className="loading-state" role="status">{t('Loading activity')}</div>
+                    ) : failed && totalAll === 0 ? (
+                      <div className="empty-state" role="alert">
+                        <MIcon name="error" size={24} />
+                        <div className="empty-state-title">{t('The activity record could not be read')}</div>
+                        <button className="btn btn-secondary" onClick={() => void load()}>{t('Retry')}</button>
+                      </div>
+                    ) : (
+                      <div className="empty-state" role="status">
+                        <MIcon name={totalAll === 0 ? 'history' : 'filter_alt'} size={24} />
+                        <div className="empty-state-title">{unavailable ? t('No wallet yet') : totalAll === 0 ? t('No activity yet') : t('No matching events')}</div>
+                        <div className="empty-state-body">
+                          {totalAll === 0
+                            ? t('Deploys, restarts, payouts and withdrawals show up here.')
+                            : t('Try another search, node or type.')}
+                        </div>
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ) : pageDays.map(([day, list]) => (
+                <DayRows
+                  key={day}
+                  label={dayLabel(list[0].timestamp)}
+                  list={list}
+                  total={perDay.get(day) ?? list.length}
+                  nodeNameById={nodeNameById}
+                  openNode={openNode}
+                  showType={showType}
+                />
+              ))}
+            </tbody>
+          </table>
+        </DataViewport>
+        <TablePager pager={pager} status={totalShown > 0 ? undefined : unavailable || failed ? 'unavailable' : loading ? 'loading' : undefined} />
       </div>
     </div>
   );
+}
+
+// ─── Parts ───
+
+/** A day divider, then that day's events on this page. */
+function DayRows({
+  label,
+  list,
+  total,
+  nodeNameById,
+  openNode,
+  showType,
+}: {
+  label: string;
+  list: AppEvent[];
+  total: number;
+  nodeNameById: Map<string, string>;
+  openNode: (id: string) => void;
+  showType: boolean;
+}) {
+  const details = list.length < total
+    ? t('{totalShown} of {totalAll} events shown', { totalShown: count.format(list.length), totalAll: count.format(total) })
+    : count.format(total) + ' ' + t(total === 1 ? 'event' : 'events');
+  return (
+    <>
+      <tr className="ac-day tbl-group">
+        <td colSpan={showType ? 6 : 5}>
+          {label}
+          <span>{details}</span>
+        </td>
+      </tr>
+      {list.map((e) => (
+        <EventRow
+          key={e.id}
+          e={e}
+          daySummary={label + ', ' + details}
+          moniker={e.relatedNodeId ? nodeNameById.get(e.relatedNodeId) ?? null : null}
+          openNode={openNode}
+          showType={showType}
+        />
+      ))}
+    </>
+  );
+}
+
+/** One event: time, what happened, its type, its node, the amount, and the transaction. */
+function EventRow({ e, daySummary, moniker, openNode, showType }: { e: AppEvent; daySummary: string; moniker: string | null; openNode: (id: string) => void; showType: boolean }) {
+  const tone = KIND_TONE[e.kind];
+  const ts = new Date(e.timestamp);
+  const type = t(KIND_LABEL[e.kind]);
+  return (
+    <tr>
+      <td className="mono-inline" style={{ color: 'var(--text-muted)', whiteSpace: 'nowrap' }} title={ts.toLocaleString(intlLocale())}>
+        {ts.toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' })}
+        <span className="ac-event-date" title={daySummary}>
+          {ts.toLocaleDateString(intlLocale(), { month: 'short', day: 'numeric', year: ts.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined })}
+        </span>
+      </td>
+      <td className="ac-event-cell">
+        <div className="ac-event-content">
+          <span className="act-dot" style={{ background: tone === 'accent' ? 'var(--border-hover)' : TONE_COLOR[tone] }} aria-hidden />
+          <div className="ac-event-text">
+            <div className="tbl-line" style={{ color: 'var(--text)', fontWeight: 500 }} title={t(e.title)}>
+              {t(e.title)}
+            </div>
+            {e.subtitle && (
+              <div className="tbl-sub" title={t(e.subtitle)}>
+                {t(e.subtitle)}
+              </div>
+            )}
+          </div>
+        </div>
+      </td>
+      {showType && <td className="ac-type-col uppercase text-[11px] tracking-wider" style={{ color: 'var(--text-muted)' }}>
+        <span className="tbl-line" title={type}>{type}</span>
+      </td>}
+      <td className="ac-node-cell">
+        {moniker && e.relatedNodeId ? (
+          <button type="button" className="act-link node-name-label" dir="auto" onClick={() => openNode(e.relatedNodeId!)} title={t('Open {moniker}', { moniker })}>
+            {moniker}
+          </button>
+        ) : (
+          <span className="act-none">{'—'}</span>
+        )}
+      </td>
+      <td className="mono-inline">
+        {typeof e.amountDVPN === 'number' && e.amountDVPN !== 0 ? (
+          <span style={{ color: e.amountDVPN > 0 ? 'var(--green)' : 'var(--text)' }}>
+            <bdi dir="ltr">{e.amountDVPN > 0 ? '+' : ''}{fmtDVPNExact(e.amountDVPN)}</bdi> tDVPN
+          </span>
+        ) : e.amountSOL ? null : (
+          <span className="act-none">{'—'}</span>
+        )}
+        {e.amountSOL ? <div><bdi dir="ltr">{fmtSol(e.amountSOL)}</bdi> SOL</div> : null}
+      </td>
+      <td style={{ whiteSpace: 'nowrap' }}>
+        {e.txHash ? (
+          <a
+            className="act-tx"
+            href={`https://explorer.solana.com/tx/${e.txHash}?cluster=devnet`}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={t('Open on Solana Explorer (devnet)')}
+          >
+            {shortAddr(e.txHash, 4, 4)}
+            <MIcon name="open_in_new" size={12} />
+          </a>
+        ) : (
+          <span className="act-none">{'—'}</span>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+// ─── Day grouping ───
+
+function groupByDay(list: AppEvent[]): [string, AppEvent[]][] {
+  const m = new Map<string, AppEvent[]>();
+  for (const e of list) {
+    const k = new Date(e.timestamp).toDateString();
+    const arr = m.get(k);
+    if (arr) arr.push(e);
+    else m.set(k, [e]);
+  }
+  return [...m.entries()];
+}
+
+function dayLabel(iso: string): string {
+  const d = new Date(iso);
+  const today = new Date();
+  const yest = new Date();
+  yest.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return t('Today');
+  if (d.toDateString() === yest.toDateString()) return t('Yesterday');
+  return d.toLocaleDateString(intlLocale(), {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: d.getFullYear() === today.getFullYear() ? undefined : 'numeric',
+  });
 }

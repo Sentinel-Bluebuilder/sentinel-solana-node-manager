@@ -1,13 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { SolanaNodePanel } from '../../src/renderer/src/components/SolanaNodePanel';
+import { removalLabel } from '../../src/renderer/src/lib/removal';
 import type { DeployedNode, RemovalStage } from '../../src/shared/types';
 
 /**
  * T1 (0.3.1 plan): every removal state the app can persist must either (a) offer an
  * enabled action, or (b) be an honest wait that says what is happening. A failure the
  * user can see (removalError, pendingHostCleanup) must ALWAYS come with an enabled
- * button. v0.3.0 shipped a state that showed "Working…" while every retry failed
+ * button. v0.3.0 shipped a state that showed "Working" while every retry failed
  * (Docker Desktop off), and one where host cleanup failed with SSH connected and the
  * card showed neither the reason nor a way out.
  */
@@ -75,9 +76,26 @@ const label = (c: Case) =>
   `${c.stage} · ${c.target}${c.target === 'remote' ? (c.ssh ? ' ssh-up' : ' ssh-down') : ''} · ${c.error ? c.error.slice(0, 20) : 'no-error'}${c.hostCleanup ? ' · host-cleanup' : ''}${c.stage === 'unbonding' ? (c.unlocked ? ' · unlocked' : ' · locked') : ''}`;
 
 describe('T1 removal card has no dead ends', () => {
+  it('keeps cleanup actionable for an unopened node with an unreadable previous attempt time', async () => {
+    const node = nodeFor({ stage: 'sweep', target: 'remote', ssh: true, hostCleanup: true, unlocked: true });
+    node.registeredOnChain = false;
+    node.pendingHostCleanup!.at = NaN;
+    sshConnected = true;
+    const card = render(<SolanaNodePanel node={node} status={null} view="overview" />);
+    expect(card.getByText('Unknown')).toBeTruthy();
+    expect(card.getByText('No funds to return')).toBeTruthy();
+    expect(card.getByRole('status').textContent).toContain('The last cleanup attempt failed.');
+    const details = card.getByRole('button', { name: 'Error details' });
+    expect(document.getElementById(details.getAttribute('aria-describedby')!)?.textContent).toBe('ufw: command failed');
+    expect(card.container.querySelector('details')).toBeNull();
+    expect(card.getByRole('button', { name: 'Skip server cleanup' })).toBeTruthy();
+    expect(card.queryByText('Node closed')).toBeNull();
+    await waitFor(() => expect(card.getByRole('button', { name: /Retry cleanup/ })).toBeTruthy());
+  });
+
   it.each(cases.map((c) => [label(c), c] as const))('%s', async (_name, c) => {
     sshConnected = c.ssh;
-    const { container } = render(<SolanaNodePanel node={nodeFor(c)} status={null} />);
+    const { container } = render(<SolanaNodePanel node={nodeFor(c)} status={null} view="overview" />);
     if (c.target === 'remote') await waitFor(() => expect(window.api.nodes.sshConnected).toHaveBeenCalled());
     await waitFor(() => {
       const enabled = [...container.querySelectorAll('button')].filter((b) => !b.disabled);
@@ -89,11 +107,11 @@ describe('T1 removal card has no dead ends', () => {
         expect(enabled.length).toBeGreaterThan(0);
       } else {
         // An honest wait: either an action, a countdown, or the in-progress line.
-        const honestWait = /unlocks|Working through the removal steps/.test(text);
+        const honestWait = container.querySelector('[role="status"]')?.textContent?.includes(removalLabel(c.stage));
         expect(enabled.length > 0 || honestWait).toBe(true);
       }
-      // "Working…" must never be the only thing on screen next to a known failure.
-      if (visibleFailure) expect(text).not.toMatch(/^\s*Working through the removal steps[^]*$/);
+      // "Working" must never be the only thing on screen next to a known failure.
+      if (visibleFailure) expect(text).not.toMatch(/^\s*Removing the node[^]*$/);
     });
   });
 

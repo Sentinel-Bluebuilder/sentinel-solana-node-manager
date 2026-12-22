@@ -11,13 +11,19 @@ directories:
 files:
   - out/**/*
   - package.json
-  # ssh2's optional native crypto add-on cannot be built for Electron 39 (its binding uses
-  # v8::Context::GetIsolate, which Electron removed), so the file left in node_modules is a
-  # plain-Node build that fails to load ("did not self-register"). Ship none; ssh2 uses its
-  # JavaScript crypto, which completes SSH handshakes (checked on macOS x64).
+  # These optional native add-ons do not compile for Electron 45 (ssh2's crypto and cpu-features use
+  # V8 calls Electron removed) or would carry the build machine's CPU type (bigint-buffer). Ship none:
+  # ssh2 and bigint-buffer use their JavaScript code.
   - '!node_modules/ssh2/lib/protocol/crypto/build/**'
+  - '!node_modules/cpu-features/build/**'
+  - '!node_modules/bigint-buffer/build/**'
 
 extraResources:
+  # The command-line client: one file, run with Node.js from outside app.asar (docs/CLI.md).
+  - from: bin
+    to: bin
+    filter:
+      - 'sentinel-node-manager.js'
   # Licence notices for the npm packages the app ships (tools/gen-notices.mjs).
   - from: .
     to: .
@@ -34,6 +40,8 @@ extraResources:
 # unsigned builds launch from Gatekeeper without a manual entitlement flow.
 mac:
   icon: build/icon.icns
+  # Electron 44 and later need macOS 13; an older Mac then says so instead of failing to open the app.
+  minimumSystemVersion: '13.0'
   category: public.app-category.utilities
   target:
     - target: dmg
@@ -55,7 +63,7 @@ win:
   icon: build/icon.ico
   # Windows is cross-built on Linux: these optional native add-ons come out as Linux .node files
   # there, which Windows cannot load. Leaving them out makes ssh2 / bigint-buffer use their
-  # JavaScript fallbacks. better-sqlite3 is not optional and is rebuilt for Windows per arch.
+  # JavaScript fallbacks. better-sqlite3 is not optional and brings a ready file per system and arch.
   # A platform `files` list made only of '!' patterns makes electron-builder fall back to **/*
   # (the whole repo). Repeat the top-level positives first.
   files:
@@ -113,10 +121,31 @@ deb:
 rpm:
   depends: [libsecret, nss, gtk3, libnotify, libXScrnSaver, libXtst, xdg-utils, at-spi2-core, libuuid, alsa-lib, mesa-libgbm]
 
+# Nothing is compiled while packaging: better-sqlite3 13 is N-API and ships ready files that run on any
+# Node.js and Electron, and the add-ons that would need compiling are left out (see `files`).
+npmRebuild: false
+
+# One file time for the whole app (SOURCE_DATE_EPOCH, else the commit time), so a rebuild of a tag gives the same zip,
+# deb and AppImage (TEST-LIST M4). Both hooks are the same file: see build/stable-mtimes.cjs.
+afterPack: build/stable-mtimes.cjs
+artifactBuildStarted: build/stable-mtimes.cjs
+
 asar: true
+# Electron's own advice for shipped apps (docs/tutorial/fuses.md): the program cannot be started as a
+# bare Node.js or with a debugger attached, and it loads only the app.asar it was built with.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  resetAdHocDarwinSignature: true
 asarUnpack:
   # Native bindings must sit on disk to be loadable.
   - '**/*.node'
   - node_modules/better-sqlite3/**/*
   - node_modules/cpu-features/**/*
-  - node_modules/ssh2/**/*
+  # ssh2's JavaScript stays inside app.asar (sealed by the integrity fuse); only a native part would sit on disk.
+  # None ships today (`files` leaves its crypto build out), so ssh2 runs fully from the archive.
+  # The live-checks workflow proves it loads there (job packaged-ssh2).
+  - node_modules/ssh2/**/*.node

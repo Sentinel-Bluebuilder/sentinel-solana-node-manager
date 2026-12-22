@@ -9,14 +9,14 @@ describe('solReserveLamports', () => {
     expect(solReserveLamports(false)).toBe(10_000 + 890_880);
   });
   it('adds the recipient token account rent when tDVPN is sent', () => {
-    expect(solReserveLamports(true)).toBe(10_000 + 890_880 + 2_039_280);
+    expect(solReserveLamports(true)).toBe(10_000 + 890_880 + 2_074_080);
   });
 });
 
 describe('maxSendableSol', () => {
   it('leaves exactly the reserve (rounded down to 6 decimals)', () => {
     expect(maxSendableSol(1, false)).toBe(0.999099);
-    expect(maxSendableSol(1, true)).toBe(0.997059);
+    expect(maxSendableSol(1, true)).toBe(0.997025);
   });
   it('is 0, never negative, when the balance is below the reserve', () => {
     expect(maxSendableSol(0.0005, false)).toBe(0);

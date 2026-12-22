@@ -16,6 +16,7 @@
     "src/main/**/*",
     "src/preload/**/*",
     "src/shared/**/*",
+    "tools/report-simulation/*.ts",
     "electron.vite.config.ts"
   ]
 }

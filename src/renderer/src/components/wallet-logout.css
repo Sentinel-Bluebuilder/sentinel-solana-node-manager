@@ -1,0 +1,68 @@
+[data-confirm-variant="wallet-logout"] {
+  --logout-inset: clamp(16px, 3vw, 24px);
+  width: 448px;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  padding: 0;
+}
+
+.wallet-logout-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 20px var(--logout-inset) 0;
+}
+.wallet-logout-heading > span {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+.wallet-logout-heading h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 500;
+  letter-spacing: -.02em;
+}
+.wallet-logout-details {
+  display: grid;
+  gap: 8px;
+  margin: 14px var(--logout-inset) 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.wallet-logout-details p { margin: 0; }
+.wallet-logout-details p:first-child { color: var(--text); }
+.wallet-logout-field { margin: 18px var(--logout-inset); }
+.wallet-logout-field .field-label {
+  margin-block-end: 7px;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text-muted);
+}
+.wallet-logout-field .field-label span {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-input);
+  font-size: 12px;
+}
+.wallet-logout-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px var(--logout-inset);
+  border-block-start: 1px solid var(--border);
+}
+.wallet-logout-actions .btn { min-block-size: 32px; padding-inline: 14px; }

@@ -2,6 +2,7 @@ import { app } from 'electron';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { log } from './logger';
+import { writeWholeFile } from './atomic-file';
 
 /**
  * Lightweight TOFU (trust-on-first-use) record for SSH host keys.
@@ -24,7 +25,10 @@ async function load(): Promise<HostKeyMap> {
   if (cache) return cache;
   try {
     const raw = await fs.readFile(file(), 'utf8');
-    cache = JSON.parse(raw) as HostKeyMap;
+    const read = JSON.parse(raw) as unknown;
+    // A damaged entry would stop every login to its server; a damaged file every login at all.
+    if (!read || typeof read !== 'object' || Array.isArray(read)) throw new Error('not a list of servers');
+    cache = Object.fromEntries(Object.entries(read as HostKeyMap).filter(([, v]) => typeof v?.sha256 === 'string' && typeof v.lastSeen === 'string'));
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('known-hosts unreadable, starting empty', { err: (err as Error).message });
     cache = {};
@@ -32,19 +36,40 @@ async function load(): Promise<HostKeyMap> {
   return cache;
 }
 
-async function save(): Promise<void> {
+let saving: Promise<void> = Promise.resolve();
+
+/**
+ * One save at a time, each from its own temporary file: two logins at once shared one name, so the second
+ * rename found nothing and that server's key was not kept (seen live, round 2).
+ */
+function save(): Promise<void> {
+  saving = saving.then(writeList);
+  return saving;
+}
+
+async function writeList(): Promise<void> {
   if (!cache) return;
   try {
-    await fs.mkdir(path.dirname(file()), { recursive: true });
-    await fs.writeFile(file(), JSON.stringify(cache, null, 2), 'utf8');
+    // Whole or not at all: a half written list would forget every server's key.
+    await writeWholeFile(file(), JSON.stringify(cache, null, 2));
   } catch (err) {
     log.warn('failed to persist known-hosts', { err: String(err) });
   }
 }
 
+/** One entry per server however its name was typed: a name is the same in any case, and spaces around it are no part of it. */
+const keyOf = (host: string, port: number): string => `${host.trim().toLowerCase()}:${port}`;
+
+/** The entry of a server: under its plain name, else as it was typed before names were made plain (2026-12-16). */
+function entryKey(map: HostKeyMap, host: string, port: number): string {
+  const plain = keyOf(host, port);
+  const typed = `${host}:${port}`;
+  return map[plain] || !map[typed] ? plain : typed;
+}
+
 export async function knownHostKey(host: string, port: number): Promise<string | null> {
   const map = await load();
-  return map[`${host}:${port}`]?.sha256 ?? null;
+  return map[entryKey(map, host, port)]?.sha256 ?? null;
 }
 
 export async function rememberHostKey(
@@ -53,7 +78,7 @@ export async function rememberHostKey(
   sha256: string,
 ): Promise<{ status: 'new' | 'match' | 'changed'; previous?: string }> {
   const map = await load();
-  const key = `${host}:${port}`;
+  const key = entryKey(map, host, port);
   const now = new Date().toISOString();
   const existing = map[key];
   if (!existing) {
@@ -86,6 +111,7 @@ export async function rememberHostKey(
  */
 export async function forgetHostKey(host: string, port: number): Promise<void> {
   const map = await load();
+  delete map[keyOf(host, port)];
   delete map[`${host}:${port}`];
   await save();
 }

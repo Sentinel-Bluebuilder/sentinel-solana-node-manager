@@ -1,32 +1,55 @@
-import { useEffect, useState } from 'react';
+import { pricesError, type PricingUnit } from '../lib/price';
+import { useCallback, useEffect, useState } from 'react';
+import { useKeptState } from '../lib/kept-answers';
+import { DeploymentSidebar } from '../components/DeploymentSidebar';
+import { NodeKeyChoice, nodeKeyField, type NodeKeyKind } from '../components/NodeKeyChoice';
 import { PageHeader } from '../components/PageHeader';
 import { HnsDeploySwitch } from '../components/HnsResolverControl';
 import { MIcon } from '../components/MIcon';
+import { useNodeWay } from '../components/ConnectLine';
+import { RelaySetup } from '../components/RelaySetup';
+import './system.css';
+import { readNetwork, readRelay, useNetwork } from '../store/network';
 import { useApp } from '../store/app';
-import { fmtDVPN } from '../lib/format';
-import type { LocalSystemReport, VpnServiceType } from '../../../shared/types';
+import { ALL_PROTOCOLS, CheckRow, DeploymentCapacity, DeploymentPricing, DeploymentProtocolPicker, DEPLOY_MIN_DVPN, DEPLOY_MIN_SOL, PROTOCOL_OPTIONS, deployProtocols, nodePortCount, useMultiProtocol } from '../components/DeploymentForm';
+import type { DockerOverview, LocalSystemReport, VpnServiceType } from '../../../shared/types';
+import { fixed, rich, t } from '../i18n';
+export { PROTOCOL_OPTIONS } from '../components/DeploymentForm';
 
-/** 1 tDVPN bond (returned on removal). */
-const DEPLOY_MIN_DVPN = 1;
-/** 0.05 SOL to the node key + 0.01 for the funding tx. */
-const DEPLOY_MIN_SOL = 0.06;
-const PORT_BLOCK = 5;
 
 export function DeployLocal() {
   const { navigate, nodes, pushToast, wallet, settings, saveSettings, refreshSettings } =
     useApp();
-  const [report, setReport] = useState<LocalSystemReport | null>(null);
+  // The box snaps back to the saved value on its own; say why.
+  const settingNotSaved = (e: unknown) => {
+    console.warn('[deploy-local] setting not saved', e);
+    pushToast({ title: t('Setting not saved'), body: e instanceof Error ? t(e.message) : undefined, tone: 'error' });
+  };
+  // The same report as System: the last one shows at once and is checked again underneath ("Detecting processor"
+  // showed for ~1.4 s after a reload, screen audit 2026-12-16).
+  const [report, setReport] = useKeptState<LocalSystemReport | null>('system:report', null);
+  const [docker, setDocker] = useState<DockerOverview | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [reportFailed, setReportFailed] = useState(false);
   const [starting, setStarting] = useState(false);
   const [dockerStarting, setDockerStarting] = useState(false);
   const [moniker, setMoniker] = useState(defaultMoniker());
+  const [nodeKey, setNodeKey] = useState<NodeKeyKind>('separate');
   const [service, setService] = useState<VpnServiceType>('wireguard');
+  // Every protocol on by default, WireGuard the main one (owner 12-21).
+  const [services, setServices] = useState<VpnServiceType[]>(ALL_PROTOCOLS);
+  const multiProtocol = useMultiProtocol();
+  const [pricingUnit, setPricingUnit] = useState<PricingUnit>('tDVPN');
   const [gigabytePrice, setGigabytePrice] = useState('0.002');
   const [hourlyPrice, setHourlyPrice] = useState('0.001');
   const [leasePrice, setLeasePrice] = useState('0.001');
   const [publicHost, setPublicHost] = useState('');
   const [country, setCountry] = useState('');
   const [handshakeDns, setHandshakeDns] = useState(false);
-  const publicHostValid = publicHost.trim() === '' || /^[A-Za-z0-9.\-]{1,253}$/.test(publicHost.trim());
+  // A private address or localhost would be paid for and never reachable: clients refuse it.
+  const privateHost = (h: string): boolean =>
+    /^localhost$/i.test(h) || /^(10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(h);
+  const publicHostValid = publicHost.trim() === '' || (/^[A-Za-z0-9.\-]{1,253}$/.test(publicHost.trim()) && !privateHost(publicHost.trim()));
   const countryValid = country.trim() === '' || /^[A-Za-z]{2}$/.test(country.trim());
 
   const MAX_LOCAL_NODES = 3;
@@ -34,29 +57,84 @@ export function DeployLocal() {
   const localNodes = nodes.filter(
     (n) => n.target === 'local' && (!n.removalStage || n.removalStage === 'redeem' || n.removalStage === 'stop'),
   );
-  const overlaps = (p: number) => localNodes.some((n) => Math.abs(n.port - p) < PORT_BLOCK);
+  // Nodes of another wallet are not in this list, but they hold ports and slots of this computer too.
+  const others = useApp((s) => s.otherLocal).filter((n) => !n.removalStage || n.removalStage === 'redeem' || n.removalStage === 'stop');
+  // The block grows with the protocols chosen; other nodes keep their own block size (5 by default).
+  const PORT_BLOCK = nodePortCount(multiProtocol ? services : [service]);
+  const overlaps = (p: number) => [...localNodes, ...others].some((n) => p < n.port + (n.portCount ?? 5) && n.port < p + PORT_BLOCK);
   const suggestedPort = [20000, 20010, 20020, 20030, 20040, 20050].find((p) => !overlaps(p)) ?? 20100;
   const [port, setPort] = useState(suggestedPort);
-  const atCap = localNodes.length >= MAX_LOCAL_NODES;
-  const nearCap = localNodes.length >= MAX_LOCAL_NODES - 1 && !atCap;
+  // Until a port is typed, it follows the suggestion: the block grows when the protocol list arrives or changes
+  // (5 ports for one protocol, 11 for all six), and a first port picked for 5 may overlap another node at 11.
+  const [portTyped, setPortTyped] = useState(false);
+  useEffect(() => {
+    if (!portTyped) setPort(suggestedPort);
+  }, [portTyped, suggestedPort]);
+  const used = localNodes.length + others.length;
+  const atCap = used >= MAX_LOCAL_NODES;
+  const nearCap = used >= MAX_LOCAL_NODES - 1 && !atCap;
 
   const portInUse = overlaps(port);
   const portValid =
     Number.isInteger(port) && port >= 1024 && port + PORT_BLOCK - 1 <= 65535 && !portInUse;
   const portError = !Number.isInteger(port)
-    ? 'Port must be a whole number.'
+    ? t('Port must be a whole number.')
     : port < 1024 || port + PORT_BLOCK - 1 > 65535
-      ? `Port must be between 1024 and ${65535 - PORT_BLOCK + 1}.`
+      ? t('Port must be between 1024 and {value}.', { value: 65535 - PORT_BLOCK + 1 })
       : portInUse
-        ? `Ports ${port}–${port + PORT_BLOCK - 1} overlap another local node.`
+        ? t('Ports {port}–{port2} overlap another local node.', { port, port2: port + PORT_BLOCK - 1 })
         : null;
 
-  // The program rejects a zero price (all three are set at open_node); no price cap.
-  const pricesValid = Number(gigabytePrice) > 0 && Number(hourlyPrice) > 0 && (Number(leasePrice) || Number(hourlyPrice)) > 0;
+  const priceError = pricesError([gigabytePrice, hourlyPrice, Number(leasePrice) === 0 ? hourlyPrice : leasePrice], pricingUnit);
+  const pricesValid = !priceError;
+  // The price warning only appears once the user has pressed Deploy with a zero price.
+  const [priceWarned, setPriceWarned] = useState(false);
+
+  const checkComputer = useCallback(async () => {
+    setChecking(true);
+    setReportFailed(false);
+    try {
+      setReport(await window.api.system.report());
+    } catch (err) {
+      console.warn('[deploy] computer check failed', (err as Error)?.message ?? String(err));
+      setReport(null);
+      setReportFailed(true);
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
+  useEffect(() => { void checkComputer(); }, [checkComputer]);
+
+  // Can users reach a node here? Known before anything is paid; a blocked network stops the deploy unless the user insists.
+  // The app already asked at its start, so the answer is usually there. A failed read does not lock the button:
+  // the deploy asks again before it pays.
+  const [networkAsked, setNetworkAsked] = useState(false);
+  const [relaySetup, setRelaySetup] = useState(false);
+  const checkNetwork = useCallback(async (fresh = false) => {
+    try {
+      await Promise.all([readNetwork(fresh), readRelay()]);
+    } catch (err) {
+      console.warn('network check failed', err);
+    } finally {
+      setNetworkAsked(true);
+    }
+  }, []);
+  useEffect(() => { void checkNetwork(); }, [checkNetwork]);
+  const { status: network, relay } = useNetwork();
+  const { way, title: wayTitle } = useNodeWay(publicHost);
+  const relayIp = relay?.state === 'working' ? relay.relay?.publicIp : undefined;
 
   useEffect(() => {
-    void window.api.system.report().then(setReport);
-  }, []);
+    let current = true;
+    setDocker(null);
+    if (report?.dockerReachable) {
+      void window.api.docker.overview().then((snapshot) => {
+        if (current && snapshot.reachable) setDocker(snapshot);
+      }, (error: unknown) => console.warn('Docker capacity unavailable', error));
+    }
+    return () => { current = false; };
+  }, [report]);
 
   useEffect(() => {
     if (!settings) void refreshSettings();
@@ -68,8 +146,8 @@ export function DeployLocal() {
       const res = await window.api.docker.start();
       if (!res.started) {
         pushToast({
-          title: 'Could not start Docker Desktop',
-          body: res.error ?? 'Launcher did not spawn.',
+          title: t('Could not start Docker Desktop'),
+          body: res.error ?? t('Launcher did not spawn.'),
           tone: 'error',
         });
         setDockerStarting(false);
@@ -89,25 +167,37 @@ export function DeployLocal() {
           console.warn('[startDocker] report failed, retrying', (err as Error).message);
         }
       }
-      if (!(await window.api.system.report().catch(() => null))?.dockerReachable) {
+      const finalReport = await window.api.system.report();
+      setReport(finalReport);
+      if (!finalReport.dockerReachable) {
         pushToast({
-          title: 'Docker did not come up',
-          body: 'The daemon is still not reachable after 60 seconds. Check Docker Desktop.',
+          title: t('Docker did not come up'),
+          body: t('The daemon is still not reachable after 60 seconds. Check Docker Desktop.'),
           tone: 'warn',
         });
       }
+    } catch (error) {
+      pushToast({ title: t('Could not check Docker Desktop'), body: (error as Error).message, tone: 'error' });
+      await checkComputer();
     } finally {
       setDockerStarting(false);
     }
   };
 
-  const startLocal = async () => {
+  const startLocal = async (anyway = false) => {
+    if (!pricesValid) {
+      setPriceWarned(true);
+      return;
+    }
+    setPriceWarned(false);
     setStarting(true);
     try {
       const { jobId } = await window.api.deploy.start({
         target: 'local',
+        walletAddress: wallet?.address ?? undefined,
+        ...nodeKeyField(nodeKey),
         moniker: moniker.trim(),
-        serviceType: service,
+        ...deployProtocols(multiProtocol, service, services),
         gigabytePriceDVPN: Number(gigabytePrice) || 0,
         hourlyPriceDVPN: Number(hourlyPrice) || 0,
         leaseHourlyPriceDVPN: Number(leasePrice) || Number(hourlyPrice) || 0,
@@ -115,10 +205,11 @@ export function DeployLocal() {
         remoteUrl: publicHost.trim() || undefined,
         country: country.trim() ? country.trim().toUpperCase() : undefined,
         handshakeDns,
+        skipPortCheck: anyway,
       });
       navigate({ name: 'progress', jobId, moniker: moniker.trim(), origin: 'local' });
     } catch (e) {
-      pushToast({ title: 'Could not start deploy', body: (e as Error).message, tone: 'error' });
+      pushToast({ title: t('Could not start deploy'), body: (e as Error).message, tone: 'error' });
     } finally {
       setStarting(false);
     }
@@ -126,82 +217,72 @@ export function DeployLocal() {
 
   const walletBalance = wallet?.balanceDVPN ?? 0;
   const walletSol = wallet?.balanceSOL ?? 0;
-  const fundsOk = walletBalance >= DEPLOY_MIN_DVPN && walletSol >= DEPLOY_MIN_SOL;
+  // A balance that was never read does not stop a deploy: the deploy reads it again before it sends anything.
+  const fundsOk = Boolean(wallet) && (wallet?.balanceReadAt === undefined || (walletBalance >= DEPLOY_MIN_DVPN && walletSol >= DEPLOY_MIN_SOL));
 
-  const localReady =
-    report?.osCompatible &&
-    report?.memoryOk &&
-    report?.dockerReachable &&
-    moniker.trim().length >= 3 &&
-    portValid &&
-    pricesValid &&
-    publicHostValid &&
-    countryValid &&
-    !atCap &&
-    fundsOk;
+  const fieldsOk = moniker.trim().length >= 3 && portValid && publicHostValid && countryValid;
+  const dockerRequired = report?.dockerReachable === false;
+  const showDockerStart = dockerRequired && report?.dockerReason === 'desktop-not-running' && report.dockerDesktop?.startable;
+  const blocker = checking ? t('Checking this computer')
+    : reportFailed ? t('Retry the computer check')
+    : !report?.osCompatible || !report.memoryOk ? t('Check computer requirements')
+    : atCap ? t('Local node limit reached')
+    : !fundsOk ? t('Check wallet funding')
+    : !fieldsOk ? t('Review the highlighted fields')
+    : null;
+  const blocked = way === 'blocked' || way === 'relay-down';
+  const readingNetwork = !network && !networkAsked;
+  const networkPass = way === 'relay' || way === 'direct' ? true : way === 'unknown' || way === 'other' ? undefined : false;
+  const ports = `${port}-${port + PORT_BLOCK - 1}`;
+  const ready = way === 'relay' ? t('Ready to deploy. Users connect through your relay.')
+    : way === 'direct' ? t('Ready to deploy. Users connect directly.')
+    : way === 'ports' ? t('Ready to deploy. Open ports {ports} on your router so users can connect.', { ports })
+    : t('Ready to deploy');
 
   return (
-    <div className="flex flex-col h-full min-h-0 gap-3">
-      <PageHeader
-        title="Deploy Local"
-        subtitle="Run a Sentinel dVPN node (dvpnd, Solana devnet) in a Docker container on this machine."
-        right={
-          <span className="mono-tag">
-            {nodes.length} node{nodes.length === 1 ? '' : 's'} in inventory
-          </span>
-        }
-      />
+    <div className="dl-workspace dl-local-workspace">
+      <PageHeader title={t('Deploy locally')} right={
+        <HnsDeploySwitch checked={handshakeDns} onChange={setHandshakeDns} />
+      } />
 
-      <div className="grid grid-cols-12 gap-3">
-        <div className="card col-span-12 lg:col-span-8 flex flex-col overflow-hidden">
-          <div className="card-header">
-            <div className="flex items-center gap-3">
-              <div
-                className="h-9 w-9 rounded-lg grid place-items-center flex-shrink-0"
-                style={{
-                  background: 'color-mix(in srgb, var(--accent) 15%, transparent)',
-                  border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
-                  color: 'var(--accent)',
-                }}
-              >
-                <MIcon name="desktop_windows" size={18} />
-              </div>
-              <div>
-                <div className="card-title">This device</div>
-                <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  Deploy on the machine running this app.
-                </div>
-              </div>
-            </div>
-            <HnsDeploySwitch checked={handshakeDns} onChange={setHandshakeDns} />
-          </div>
-
-          <div className="card-body flex flex-col gap-2">
-            <SystemChecksRow report={report} />
-
-            <div className="grid grid-cols-12 gap-2">
-              <div className="col-span-8">
-                <div className="field-label">Moniker</div>
+      <div className="dl-work-columns">
+        <div className="card dl-card dl-work-form">
+          <div className="dl-body">
+            <DeploymentProtocolPicker value={service} onChange={setService} {...(multiProtocol ? { values: services, onChangeValues: setServices } : {})} />
+            <hr className="dl-form-divider" />
+            <DeploymentCapacity pending={checking} dockerReachable={report?.dockerReachable} modelClassName="row-text dl-local-cpu-model" capacity={{
+              cpuModel: report?.cpuModel,
+              hostCores: report?.cpuCores,
+              hostMemoryMb: report?.memoryMb,
+              dockerCores: report?.dockerReachable ? docker?.ncpu : undefined,
+              dockerMemoryMb: report?.dockerReachable ? docker?.totalMemoryMb : undefined,
+            }} />
+            <hr className="dl-form-divider" />
+            <div className="dl-fields">
+              <label>
+                <span className="field-label">{t('Node name')}</span>
                 <input
                   value={moniker}
                   onChange={(e) => setMoniker(e.target.value)}
                   className="field-input mono-inline"
                   placeholder="my-dvpn-node"
+                  aria-invalid={moniker.trim().length < 3}
                 />
-              </div>
-              <div className="col-span-4">
-                <div className="field-label">First port (uses {port}–{port + PORT_BLOCK - 1})</div>
+              </label>
+              <label>
+                <span className="field-label">{rich('First port <0/>', undefined, [<span className="dl-hint">({port}–{port + PORT_BLOCK - 1})</span>])}</span>
                 <input
                   type="number"
-                  value={port}
-                  onChange={(e) => setPort(Number(e.target.value))}
+                  value={port || ''}
+                  onChange={(e) => { setPortTyped(true); setPort(Number(e.target.value)); }}
                   className="field-input"
                   aria-invalid={!portValid}
                 />
-              </div>
+              </label>
+              {moniker.trim().length < 3 && <p className="col-span-full dl-field-error">{t('Use at least three characters for the node name.')}</p>}
               {portError && (
                 <div
-                  className="col-span-12 text-[11px] -mt-1"
+                  className="col-span-full text-xs"
                   style={{ color: 'var(--red)' }}
                 >
                   {portError}
@@ -209,337 +290,176 @@ export function DeployLocal() {
               )}
             </div>
 
-            <div>
-              <div className="field-label">Protocol</div>
-              <ProtocolTiles value={service} onChange={setService} />
-            </div>
-
-            <div className="grid grid-cols-12 gap-2">
-              <div className="col-span-8">
-                <div className="field-label">Public host or IP clients dial <span style={{ color: 'var(--text-dim)' }}>(optional — default: this machine's LAN IP)</span></div>
-                <input value={publicHost} onChange={(e) => setPublicHost(e.target.value)} placeholder="e.g. your public IP or a DNS name pointing here" className="field-input mono-inline" aria-invalid={!publicHostValid} />
-              </div>
-              <div className="col-span-4">
-                <div className="field-label">Country <span style={{ color: 'var(--text-dim)' }}>(2 letters, optional)</span></div>
-                <input value={country} onChange={(e) => setCountry(e.target.value)} placeholder="auto (geoip)" className="field-input mono-inline" maxLength={2} aria-invalid={!countryValid} />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <div className="field-label">tDVPN / GB</div>
-                <input
-                  type="number"
-                  step="0.0001"
-                  min="0.0001"
-                  value={gigabytePrice}
-                  onChange={(e) => setGigabytePrice(e.target.value)}
-                  className="field-input"
-                  aria-invalid={!(Number(gigabytePrice) > 0)}
-                />
-              </div>
-              <div>
-                <div className="field-label">tDVPN / hour</div>
-                <input
-                  type="number"
-                  step="0.0001"
-                  min="0.0001"
-                  value={hourlyPrice}
-                  onChange={(e) => setHourlyPrice(e.target.value)}
-                  className="field-input"
-                  aria-invalid={!(Number(hourlyPrice) > 0)}
-                />
-              </div>
-              <div>
-                <div className="field-label">tDVPN / hour (lease)</div>
-                <input
-                  type="number"
-                  step="0.0001"
-                  min="0.000001"
-                  value={leasePrice}
-                  onChange={(e) => setLeasePrice(e.target.value)}
-                  className="field-input"
-                />
-              </div>
-            </div>
-
-            {!pricesValid && (
-              <div className="callout callout-warn text-xs flex items-start gap-2 py-1.5">
-                <MIcon name="warning" size={14} />
-                <span>All three prices must be greater than 0 — the program rejects a zero price.</span>
-              </div>
-            )}
-
-            {!fundsOk && wallet && (
-              <div className="callout callout-warn text-xs flex items-center gap-2 py-1.5">
-                <MIcon name="account_balance_wallet" size={14} />
-                <span className="flex-1">
-                  Your wallet has <b>{fmtDVPN(walletBalance, 4)} tDVPN</b> and <b>{walletSol.toFixed(4)} SOL</b>. A node needs{' '}
-                  <b>{DEPLOY_MIN_DVPN} tDVPN</b> (its bond, returned when you remove it) and{' '}
-                  <b>{DEPLOY_MIN_SOL} SOL</b> (rent and fees).
-                </span>
-                <button
-                  type="button"
-                  onClick={() => navigate({ name: 'wallet' })}
-                  className="btn btn-secondary btn-sm flex-shrink-0"
-                >
-                  Open Wallet
-                  <MIcon name="arrow_forward" size={12} />
-                </button>
-              </div>
-            )}
-            {atCap && (
-              <div className="callout callout-warn py-2">
-                <div className="flex items-start gap-2">
-                  <MIcon name="info" size={14} style={{ marginTop: 2 }} />
-                  <div className="flex-1">
-                    <div className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
-                      Maximum {MAX_LOCAL_NODES} local nodes reached on this machine.
-                    </div>
-                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                      Remove one from the Nodes page before deploying another.
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => navigate({ name: 'nodes' })}
-                      className="btn btn-secondary mt-1.5"
-                    >
-                      Open Nodes
-                      <MIcon name="arrow_forward" size={14} />
-                    </button>
-                  </div>
+            <hr className="dl-form-divider" />
+            <div className="dl-pricing-group">
+              <DeploymentPricing unit={pricingUnit} onUnitChange={setPricingUnit} rates={[
+                { label: t('Per GB'), value: gigabytePrice, onChange: setGigabytePrice },
+                { label: t('Per hour'), value: hourlyPrice, onChange: setHourlyPrice },
+                { label: t('Lease per hour'), value: leasePrice, onChange: setLeasePrice, fallback: hourlyPrice },
+              ]} />
+              {priceWarned && !pricesValid && (
+                <div className="callout callout-warn text-xs flex items-start gap-2 py-1.5" role="alert">
+                  <MIcon name="warning" size={14} />
+                  <span>{priceError}</span>
                 </div>
-              </div>
-            )}
-            {nearCap && (
-              <div className="callout callout-warn py-2">
-                <div className="flex items-start gap-2">
-                  <MIcon name="info" size={14} style={{ marginTop: 2 }} />
-                  <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    You already host {localNodes.length} local node
-                    {localNodes.length === 1 ? '' : 's'}. The chain treats nodes on the same
-                    public IP as duplicates for directory ranking, and each one shares this
-                    machine's CPU, disk, and bandwidth. Max {MAX_LOCAL_NODES} per host.
-                  </div>
-                </div>
-              </div>
-            )}
+              )}
+            </div>
 
-            {report && !report.dockerReachable && (
-              <div className="callout callout-warn py-2">
-                {report.dockerReason === 'desktop-not-running' ? (
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Docker Desktop isn't running.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={startDocker}
-                      disabled={
-                        dockerStarting || !(report.dockerDesktop?.startable ?? false)
-                      }
-                      className="btn btn-secondary"
-                    >
-                      {dockerStarting ? 'Starting…' : 'Start Docker Desktop'}
-                      <MIcon
-                        name={dockerStarting ? 'hourglass_top' : 'play_arrow'}
-                        size={14}
-                      />
-                    </button>
-                  </div>
-                ) : report.dockerReason === 'engine-not-running' ? (
-                  <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    Engine not running. Start with{' '}
-                    <span className="mono-inline" style={{ color: 'var(--text)' }}>
-                      sudo systemctl start docker
-                    </span>
-                    .
-                  </div>
+            <hr className="dl-form-divider" />
+            <NodeKeyChoice value={nodeKey} onChange={setNodeKey} disabled={starting} />
+
+            <hr className="dl-form-divider" />
+            <details className="dl-more" open>
+              <summary>
+                <MIcon name="tune" size={18} aria-hidden />
+                <span>{t('More settings')}</span>
+                {publicHostValid && countryValid ? (
+                  <span className="dl-more-hint">{t('Network and app behavior')}</span>
                 ) : (
-                  <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    Install{' '}
-                    <a
-                      href="https://www.docker.com/products/docker-desktop/"
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ color: 'var(--accent)' }}
-                    >
-                      Docker Desktop
-                    </a>{' '}
-                    or Docker Engine (Linux), then reopen this page.
+                  <span className="dl-field-error">{t('Check network settings')}</span>
+                )}
+                <MIcon name="expand_more" size={18} className="dl-chevron" aria-hidden />
+              </summary>
+              <div className="dl-more-body">
+                <div className="dl-fields">
+                  <label>
+                    <span className="field-label">{t('Public host or IP')}</span>
+                    <input value={publicHost} onChange={(e) => setPublicHost(e.target.value)} placeholder={t('Detect public IP automatically')} className="field-input" aria-invalid={!publicHostValid} />
+                  </label>
+                  <label>
+                    <span className="field-label">{t('Country code')}</span>
+                    <input value={country} onChange={(e) => setCountry(e.target.value)} placeholder={t('Auto (GeoIP)')} className="field-input" maxLength={2} aria-invalid={!countryValid} />
+                  </label>
+                </div>
+                {(!publicHostValid || !countryValid) && (
+                  <p className="dl-field-error">
+                    {!publicHostValid ? t('Enter a public host name or IP address.') : t('Use a two-letter country code.')}
+                  </p>
+                )}
+                {settings && (
+                  <div className="dl-preferences">
+                    <label>
+                      <input type="checkbox" checked={settings.minimizeToTrayOnClose} onChange={(e) => void saveSettings({ minimizeToTrayOnClose: e.target.checked }).catch(settingNotSaved)} />
+                      <span>{t('Minimize to tray on close')}<small>{t('Keep monitoring the node in the background.')}</small></span>
+                    </label>
+                    <label>
+                      <input type="checkbox" checked={settings.stopNodesOnQuit} onChange={(e) => void saveSettings({ stopNodesOnQuit: e.target.checked }).catch(settingNotSaved)} />
+                      <span>{t('Stop nodes on exit')}<small>{t('Turn off to leave nodes running in Docker.')}</small></span>
+                    </label>
                   </div>
                 )}
               </div>
-            )}
-
-            {settings && (
-              <div
-                className="flex flex-col gap-2 px-3 py-2"
-                style={{
-                  background: 'var(--bg-input)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius-md)',
-                }}
-              >
-                <label className="flex items-start gap-2 text-xs cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.minimizeToTrayOnClose}
-                    onChange={(e) =>
-                      void saveSettings({ minimizeToTrayOnClose: e.target.checked })
-                    }
-                    style={{ marginTop: 2 }}
-                  />
-                  <div className="flex-1">
-                    <div style={{ color: 'var(--text)' }}>Minimize to tray on close</div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      Closing the window hides it to the tray so the app keeps polling your
-                      node.
+            </details>
+          </div>
+          <footer className={blocked ? 'dl-launch dl-launch-blocked' : 'dl-launch'}>
+            {/* Everything that stops this deploy, in one place: the computer or the form first, then the network. */}
+            <div className="dl-reasons" role={blocked ? undefined : 'status'}>
+              {(blocker || priceError || !(dockerRequired || blocked || readingNetwork)) && (
+                <div className="dl-runtime" role={blocked ? 'status' : undefined}>
+                  <span className={`dl-runtime-dot${checking ? '' : blocker || priceError ? ' offline' : ' ready'}`} aria-hidden />
+                  <span>{blocker ?? priceError ?? ready}{blocker && !checking && atCap && <>{' '}<button type="button" className="dl-text-action" onClick={() => navigate({ name: 'nodes' })}>{t('Manage nodes')}</button></>}</span>
+                </div>
+              )}
+              {readingNetwork && <div className="dl-runtime"><span className="dl-runtime-dot" aria-hidden /><span>{t('Checking whether users can connect')}</span></div>}
+              {blocked && (
+                <div className="dl-connectivity-notice">
+                  <span className="dl-connectivity-icon"><MIcon name="warning" size={16} aria-hidden /></span>
+                  <div className="dl-connectivity-body">
+                    <p role="status">
+                      {way === 'relay-down' ? t('Your relay is not connected, so users cannot reach a node here.')
+                        : network?.verdict.code === 'carrier' ? t('Your provider blocks incoming connections.')
+                        : t('The public port test could not connect. Open the node’s ports or set up a relay before deploying.')}
+                    </p>
+                    <div className="dl-connectivity-actions">
+                      <button type="button" className="dl-text-action" onClick={() => setRelaySetup(true)}>
+                        {way === 'relay-down' ? t('Repair the relay') : t('Set up a relay')}
+                      </button>
+                      {way === 'blocked' && (
+                        <button type="button" className="dl-text-action" onClick={() => navigate({ name: 'deploy-ssh' })}>
+                          {t('Deploy on a server instead')}
+                        </button>
+                      )}
                     </div>
                   </div>
-                </label>
-                <label className="flex items-start gap-2 text-xs cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={settings.stopNodesOnQuit}
-                    onChange={(e) =>
-                      void saveSettings({ stopNodesOnQuit: e.target.checked })
-                    }
-                    style={{ marginTop: 2 }}
-                  />
-                  <div className="flex-1">
-                    <div style={{ color: 'var(--text)' }}>Stop running nodes on exit</div>
-                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      Off by default. Your node keeps earning in Docker even after you exit.
-                    </div>
-                  </div>
-                </label>
-              </div>
-            )}
-
-            <div className="pt-1">
+                </div>
+              )}
+            </div>
+            <div className="dl-launch-actions">
+              {way === 'blocked' && !dockerRequired && !blocker && <button type="button" className="btn btn-ghost" disabled={starting} onClick={() => void startLocal(true)}>{t('Deploy anyway')}</button>}
               <button
-                onClick={startLocal}
-                disabled={!report || starting || !localReady}
-                className="btn btn-primary w-full"
+                onClick={() => void startLocal()}
+                disabled={dockerRequired || Boolean(blocker) || blocked || readingNetwork || starting}
+                className="btn btn-primary dl-submit"
               >
-                {starting ? 'Starting…' : 'Initialize local node'}
+                {starting ? t('Starting') : t('Deploy local node')}
                 <MIcon name="arrow_forward" size={14} />
               </button>
             </div>
-          </div>
+          </footer>
         </div>
 
-        <div className="col-span-12 lg:col-span-4 flex flex-col min-h-0 gap-3">
-          <div className="card flex flex-col overflow-hidden">
-            <div className="card-header">
-              <div className="card-title">Why local?</div>
-            </div>
-            <div className="card-body flex flex-col gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-              <Bullet>No hosting bill: uses your bandwidth.</Bullet>
-              <Bullet>Home labs and residential IPs.</Bullet>
-              <Bullet>Machine must stay online to earn.</Bullet>
-            </div>
-          </div>
+        <DeploymentSidebar mode="local" showChecksFirst={dockerRequired}
+          attention={reportFailed || atCap || networkPass === false || !!report && !(report.osCompatible && report.memoryOk && report.dockerReachable)}
+          portRange={portValid ? `${port}–${port + PORT_BLOCK - 1}` : null}
+          publicHost={publicHost.trim()}>
+          <section className="card dl-panel">
+            <header className="dl-panel-head">
+              <h2>{t('Deployment checks')}</h2>
+              <button type="button" className="dl-panel-action" onClick={() => { void checkComputer(); void checkNetwork(true); }} disabled={checking || dockerStarting} aria-label={t('Refresh computer and Docker checks')} title={t('Refresh computer and Docker checks')}>
+                <MIcon name="refresh" size={17} aria-hidden />
+              </button>
+            </header>
+            <ul className="dl-checks">
+              <CheckRow icon="desktop_windows" label={t('This computer')} pass={report ? report.osCompatible && report.memoryOk : undefined}>
+                {report ? (!report.osCompatible ? t('Requires Windows, macOS or Linux.') : !report.memoryOk ? t('At least 2 GiB of RAM required.') : t('{osLabel}, {memoryMb} GiB RAM', { osLabel: report.osLabel, memoryMb: fixed(report.memoryMb / 1024, 2) })) : reportFailed ? t('Check failed. Refresh to retry.') : t('Reading system details')}
+              </CheckRow>
+              <CheckRow
+                icon="deployed_code"
+                label={dockerRequired ? t('Docker is required') : 'Docker'}
+                pass={report?.dockerReachable}
+                actions={showDockerStart && (
+                  <button type="button" className="dl-text-action" disabled={dockerStarting || checking} onClick={startDocker}>
+                    {dockerStarting ? t('Starting') : t('Start Docker Desktop')}
+                  </button>
+                )}
+              >
+                {!report ? (reportFailed ? t('Status unavailable') : t('Checking engine')) : report.dockerReachable ? t('Engine running') : report.dockerReason === 'desktop-not-running' ? (
+                  <>{t('Desktop is stopped.')}{!showDockerStart && <> {t('Open Docker Desktop, then refresh.')}</>}</>
+                ) : report.dockerReason === 'windows-containers' ? (
+                  <>{t('Nodes run in a Linux container. Right-click the Docker Desktop icon in the taskbar, choose Switch to Linux containers, then refresh.')}</>
+                ) : report.dockerReason === 'engine-not-running' ? (
+                  <>{rich('Start the engine with <0/>, then refresh.', undefined, [<code>sudo systemctl start docker</code>])}</>
+                ) : (
+                  <>{rich('Install <0>Docker Desktop</0> or Docker Engine, then refresh.', undefined, [<a className="dl-text-action" href="https://www.docker.com/products/docker-desktop/" target="_blank" rel="noreferrer" />])}</>
+                )}
+              </CheckRow>
+              <CheckRow
+                icon="lan"
+                label={t('Network')}
+                pass={networkPass}
+                actions={network && way !== 'relay' && (
+                  <>
+                    {relayIp && (
+                      <button type="button" className="dl-text-action" onClick={() => setPublicHost(relayIp)}>{t('Use the relay')}</button>
+                    )}
+                    <button type="button" className="dl-text-action" onClick={() => navigate({ name: 'network' })}>{t('Details')}</button>
+                  </>
+                )}
+              >
+                {way === 'unknown' && network ? t(network.verdict.title) : wayTitle}
+              </CheckRow>
+              <CheckRow icon="dns" label={t('Local capacity')} pass={!atCap}>
+                {t('{localNodes} of {MAX_LOCAL_NODES} slots used. Local nodes share this computer’s CPU, disk and bandwidth.', { localNodes: used, MAX_LOCAL_NODES })}
+                {others.length > 0 && ` ${t('{others} of them used by another wallet on this computer.', { others: others.length })}`}
+                {atCap && <> <button className="dl-text-action" type="button" onClick={() => navigate({ name: 'nodes' })}>{t('Manage nodes')}</button></>}
+                {nearCap && ` ${t('One slot left.')}`}
+              </CheckRow>
+            </ul>
+          </section>
 
-          <CurrentRules />
-
-          <OnChainSpecsCard />
-
-          <a
-            className="text-xs inline-flex items-center gap-1"
-            style={{ color: 'var(--accent)' }}
-            href="https://explorer.solana.com/address/J52dyXW3a6mkatvrQct3fo6dA9vqUtcsdBt5gGqrTBXs?cluster=devnet"
-            target="_blank"
-            rel="noreferrer"
-          >
-            dvpn program on Solana Explorer (devnet)
-            <MIcon name="open_in_new" size={12} />
-          </a>
-        </div>
+        </DeploymentSidebar>
       </div>
-    </div>
-  );
-}
-
-function SystemChecksRow({ report }: { report: LocalSystemReport | null }) {
-  const items: { label: string; status: 'ok' | 'warn' | 'err' | 'loading'; detail?: string }[] = [
-    {
-      label: 'OS',
-      status: report ? (report.osCompatible ? 'ok' : 'err') : 'loading',
-      detail: report?.osLabel,
-    },
-    {
-      label: 'RAM',
-      status: report ? (report.memoryOk ? 'ok' : 'warn') : 'loading',
-      detail: report ? `${(report.memoryMb / 1024).toFixed(1)} GB` : undefined,
-    },
-    {
-      label: 'Docker',
-      status: report ? (report.dockerReachable ? 'ok' : 'err') : 'loading',
-      detail: report
-        ? report.dockerReachable
-          ? (report.dockerVersion ?? 'ok')
-          : 'not reachable'
-        : undefined,
-    },
-  ];
-  return (
-    <div className="grid grid-cols-3 gap-2">
-      {items.map((it) => (
-        <CheckCompact key={it.label} {...it} />
-      ))}
-    </div>
-  );
-}
-
-function CheckCompact({
-  label,
-  status,
-  detail,
-}: {
-  label: string;
-  status: 'ok' | 'warn' | 'err' | 'loading';
-  detail?: string;
-}) {
-  const dotColor =
-    status === 'ok'
-      ? 'var(--green)'
-      : status === 'warn'
-        ? 'var(--yellow, #f5b04a)'
-        : status === 'err'
-          ? 'var(--red)'
-          : 'var(--text-dim)';
-  return (
-    <div
-      className="flex items-center gap-2 px-2.5 py-1.5"
-      style={{
-        background: 'var(--bg-input)',
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius-md)',
-      }}
-    >
-      <span
-        style={{
-          width: 8,
-          height: 8,
-          borderRadius: 999,
-          background: dotColor,
-          flexShrink: 0,
-        }}
-      />
-      <div className="flex-1 min-w-0">
-        <div className="text-[11px] font-semibold" style={{ color: 'var(--text)' }}>
-          {label}
-        </div>
-        <div
-          className="text-[10px] truncate"
-          style={{ color: 'var(--text-dim)', minHeight: 14 }}
-          title={detail}
-        >
-          {status === 'loading' ? '…' : (detail ?? ' ')}
-        </div>
-      </div>
+      {relaySetup && <RelaySetup relay={relay?.relay} onClose={() => setRelaySetup(false)} onChanged={() => void checkNetwork()} />}
     </div>
   );
 }
@@ -549,25 +469,6 @@ function defaultMoniker(): string {
   return `dvpn-${suffix}`;
 }
 
-type ProtocolOption = {
-  id: VpnServiceType;
-  label: string;
-  /** Brand logo when the app ships one; otherwise a Material icon. */
-  logo?: string;
-  icon?: string;
-  blurb: string;
-};
-
-/** All six protocols the Solana dvpn program advertises (on-chain bitmask). */
-export const PROTOCOL_OPTIONS: ProtocolOption[] = [
-  { id: 'wireguard', label: 'WireGuard', logo: './brand/protocols/wireguard.svg', blurb: 'Fast, UDP, kernel VPN. The default.' },
-  { id: 'amneziawg', label: 'AmneziaWG', logo: './brand/protocols/amneziawg.svg', blurb: 'WireGuard with obfuscated handshakes.' },
-  { id: 'v2ray', label: 'V2Ray', logo: './brand/protocols/v2ray.png', blurb: 'TLS proxy over WebSocket / gRPC.' },
-  { id: 'xray', label: 'Xray', logo: './brand/protocols/xray.svg', blurb: 'Faster V2Ray fork (VLESS / VMess).' },
-  { id: 'openvpn', label: 'OpenVPN', logo: './brand/protocols/openvpn.svg', blurb: 'The classic, works almost everywhere.' },
-  { id: 'hysteria2', label: 'Hysteria2', logo: './brand/protocols/hysteria2.svg', blurb: 'QUIC; built for lossy, long links.' },
-];
-
 export function ProtocolTiles({
   value,
   onChange,
@@ -576,7 +477,7 @@ export function ProtocolTiles({
   onChange: (next: VpnServiceType) => void;
 }) {
   return (
-    <div className="grid grid-cols-3 gap-2">
+    <div className="dl-protos grid grid-cols-3 gap-2">
       {PROTOCOL_OPTIONS.map((opt) => {
         const active = value === opt.id;
         return (
@@ -584,8 +485,8 @@ export function ProtocolTiles({
             key={opt.id}
             type="button"
             onClick={() => onChange(opt.id)}
-            title={opt.blurb}
-            className="p-2.5 text-left transition-colors relative"
+            title={t(opt.blurb)}
+            className={`dl-proto${active ? ' is-on' : ''} p-2.5 text-start transition-colors relative`}
             style={{
               background: active ? 'color-mix(in srgb, var(--accent) 12%, transparent)' : 'var(--bg-input)',
               border: `1px solid ${active ? 'color-mix(in srgb, var(--accent) 55%, transparent)' : 'var(--border)'}`,
@@ -596,22 +497,19 @@ export function ProtocolTiles({
           >
             <div className="flex items-center gap-2">
               <div
-                className="h-8 w-8 rounded grid place-items-center flex-shrink-0 overflow-hidden"
+                className="dl-proto-logo h-8 w-8 rounded grid place-items-center flex-shrink-0 overflow-hidden"
                 style={{ background: opt.logo ? '#ffffff' : 'var(--bg-elev)', border: '1px solid var(--border)' }}
               >
                 {opt.logo ? (
-                  <img src={opt.logo} alt={`${opt.label} logo`} style={{ width: '22px', height: '22px', objectFit: 'contain' }} draggable={false} />
+                  <img src={opt.logo} alt={t('{label} logo', { label: t(opt.label) })} style={{ width: '22px', height: '22px', objectFit: 'contain' }} draggable={false} />
                 ) : (
                   <MIcon name={opt.icon ?? 'shield'} size={18} style={{ color: 'var(--accent)' }} />
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-semibold flex items-center gap-1.5">
-                  {opt.label}
+                <div className="text-sm font-medium flex items-center gap-1.5">
+                  {t(opt.label)}
                   {active && <MIcon name="check_circle" size={14} style={{ color: 'var(--accent)' }} />}
-                </div>
-                <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  {opt.blurb}
                 </div>
               </div>
             </div>
@@ -621,64 +519,3 @@ export function ProtocolTiles({
     </div>
   );
 }
-
-function Bullet({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="flex items-start gap-2">
-      <MIcon
-        name="check_circle"
-        size={14}
-        style={{ marginTop: 2, color: 'var(--green)' }}
-      />
-      <span>{children}</span>
-    </div>
-  );
-}
-
-function CurrentRules() {
-  return (
-    <div className="card">
-      <div className="card-header">
-        <div className="card-title">Current rules</div>
-      </div>
-      <div
-        className="card-body flex flex-col gap-2 text-xs"
-        style={{ color: 'var(--text-muted)' }}
-      >
-        <Bullet>Bond: 1 tDVPN, locked while the node is open; returned 1 hour after you remove it.</Bullet>
-        <Bullet>Listing lasts 24 h; the daemon re-lists itself every hour while it runs.</Bullet>
-        <Bullet>Five consecutive ports (TCP+UDP) must reach this machine — clients dial them directly, so no CGNAT.</Bullet>
-        <Bullet>Prices are three positive numbers in tDVPN (per GB, per hour, lease per hour); the program has no price cap.</Bullet>
-        <Bullet>Clients pay with signed vouchers; the node redeems them on chain and takes a 2% protocol fee.</Bullet>
-      </div>
-    </div>
-  );
-}
-
-function OnChainSpecsCard() {
-  return (
-    <div className="card">
-      <div className="card-header">
-        <div className="card-title">On-chain hardware reporting</div>
-      </div>
-      <div
-        className="card-body flex flex-col gap-2 text-xs"
-        style={{ color: 'var(--text-muted)' }}
-      >
-        <Bullet>
-          After deploy, the node key signs an SPL Memo transaction carrying a{' '}
-          <code>specs:v1</code> hardware snapshot.
-        </Bullet>
-        <Bullet>
-          The memo carries CPU model, total host cores and RAM, and the cores
-          and RAM available to the dvpn-node container (Docker/WSL2 VM).
-        </Bullet>
-        <Bullet>
-          Operator-reported &mdash; not consensus-validated. Surfaced in
-          Activity as <em>Specs reporting</em> with the tx hash.
-        </Bullet>
-      </div>
-    </div>
-  );
-}
-

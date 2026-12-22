@@ -5,7 +5,7 @@ import {
   isReservedRuntimeHome,
   leftoverVerdict,
   shouldRetryHostCleanup,
-  forgetServerBlocker,
+  forgetServerStep,
   withdrawBondBlocker,
 } from '../../src/main/services/validate';
 import type { NodeDeployTarget } from '../../src/shared/types';
@@ -153,21 +153,26 @@ describe('reserved runtime homes', () => {
  * not unbonding." and Reconnect needs the server, so the record could never be finished.
  */
 describe('a removal whose server is gone', () => {
-  it('lets the user finish once only the server cleanup is left and the key is empty', () => {
-    expect(forgetServerBlocker({ removalStage: 'sweep', pendingHostCleanup: true, keyEmpty: true })).toBeNull();
+  const at = (o: Partial<Parameters<typeof forgetServerStep>[0]>) => forgetServerStep({ target: 'remote', pendingHostCleanup: false, keyEmpty: false, ...o });
+
+  it('ends the removal once only the server cleanup is left and the key is empty', () => {
+    expect(at({ removalStage: 'sweep', pendingHostCleanup: true, keyEmpty: true })).toBe('finish');
   });
 
-  it('refuses while money or chain steps are still outstanding', () => {
-    expect(forgetServerBlocker({ removalStage: 'sweep', pendingHostCleanup: true, keyEmpty: false })).toMatch(/still holds funds/);
+  it('never drops the record while money or chain steps are outstanding: it goes on without the server', () => {
+    expect(at({ removalStage: 'sweep', pendingHostCleanup: true })).toBe('continue');
     for (const stage of ['redeem', 'stop', 'delist', 'close', 'unbonding', 'withdraw-bond'] as const) {
-      expect(forgetServerBlocker({ removalStage: stage, pendingHostCleanup: true, keyEmpty: true })).toMatch(/not at the server-cleanup step/);
+      expect(at({ removalStage: stage, pendingHostCleanup: true, keyEmpty: true })).toBe('continue');
     }
-    expect(forgetServerBlocker({ removalStage: 'sweep', pendingHostCleanup: false, keyEmpty: true })).toMatch(/has not failed/);
-    expect(forgetServerBlocker({ removalStage: undefined, pendingHostCleanup: false, keyEmpty: true })).toMatch(/not being removed/);
+  });
+
+  it('refuses a node that is not being removed, and one on this computer', () => {
+    expect(at({})).toMatchObject({ refuse: expect.stringMatching(/not being removed/) });
+    expect(at({ target: 'local', removalStage: 'stop' })).toMatchObject({ refuse: expect.stringMatching(/this computer/) });
   });
 
   it('says the bond is already home instead of "not unbonding"', () => {
-    expect(withdrawBondBlocker('sweep', true)).toMatch(/already back in your wallet.*Server is gone/);
+    expect(withdrawBondBlocker('sweep', true)).toMatch(/back in your wallet.*Skip server cleanup/);
     expect(withdrawBondBlocker('sweep', false)).toMatch(/already back in your wallet/);
     expect(withdrawBondBlocker('unbonding', false)).toBeNull();
     // The poller may have moved on to withdraw-bond and failed there; the manual retry must still run.

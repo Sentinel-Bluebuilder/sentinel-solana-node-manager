@@ -9,7 +9,7 @@ vi.mock('electron', () => ({
 const { devnetError, describeFailure, findProgramErrorCode } = await import('../../src/main/services/program-errors');
 const { decodeNode, nodePda, nodeUnbondingPda, parseCtlJson } = await import('../../src/main/services/dvpnctl');
 const { parseInitJson } = await import('../../src/main/services/deploy');
-const { classifyErr } = await import('../../src/main/services/wallet');
+const { classifyErr, plainSendError } = await import('../../src/main/services/wallet');
 const { PROTOCOLS, protocolFromBits, protocolInfo, displayToBase, baseToDisplay } = await import('../../src/main/services/chain');
 
 describe('devnet error numbering (docs/14 divergence 4)', () => {
@@ -88,7 +88,9 @@ describe('dvpnd init output', () => {
     expect(j.api_port).toBe(20000);
   });
   it('rejects output without a result', () => {
-    expect(() => parseInitJson('error: home exists')).toThrow(/no result JSON/);
+    expect(() => parseInitJson('error: home exists')).toThrow(/did not report the new node's identity/);
+    // P1: the program's own words stay in the log.
+    expect(() => parseInitJson('error: home exists')).not.toThrow(/home exists/);
   });
 });
 
@@ -131,9 +133,25 @@ describe('protocols + units', () => {
 describe('error classification', () => {
   it('maps Solana failures to UI codes', () => {
     expect(classifyErr('Transfer: insufficient lamports 100, need 5000')).toBe('insufficient-funds');
+    expect(classifyErr('Transaction simulation failed: This account may not be used to pay transaction fees.')).toBe('insufficient-funds');
     expect(classifyErr('Blockhash not found')).toBe('timeout');
+    // The confirm deadline of sendTx, worded for translation: still a timeout, and still retried the safe way.
+    expect(classifyErr('The network did not confirm wallet send within 90 seconds.')).toBe('timeout');
     expect(classifyErr('429 Too Many Requests')).toBe('rpc-unavailable');
     expect(classifyErr('Error Number: 6012')).toBe('program-error');
+  });
+  // Chaos round 5 (run 50936464241): a 512-byte memo of emoji passes the size check, then the Memo program spends every
+  // compute unit escaping it for its log and the send fails as "Simulation failed." Real log tail of that send.
+  it('a memo the Memo program cannot finish is a memo problem, said plainly', () => {
+    const raw =
+      'Simulation failed. \nMessage: Transaction simulation failed: Error processing Instruction 2: Program failed to complete. \nLogs: \n[\n' +
+      '  "Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr invoke [1]",\n' +
+      '  "Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr consumed 589568 of 589568 compute units",\n' +
+      '  "Program MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr failed: exceeded CUs meter at BPF instruction"\n]. ';
+    expect(classifyErr(raw)).toBe('invalid-memo');
+    expect(plainSendError(raw)).toMatch(/memo.*emoji.*Shorten/i);
+    expect(plainSendError(raw)).not.toMatch(/Simulation|BPF|compute/);
+    expect(plainSendError('Blockhash not found')).toBe('Blockhash not found'); // control: other errors pass through
   });
 });
 

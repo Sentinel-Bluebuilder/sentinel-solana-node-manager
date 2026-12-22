@@ -106,3 +106,45 @@ export async function resolveOwnCountry(): Promise<GeoipResult | undefined> {
     return undefined;
   }
 }
+
+export interface OwnNetwork {
+  ip: string;
+  provider?: string;
+  asn?: number;
+  country?: string;
+  city?: string;
+}
+
+const networks = new Map<string, Omit<OwnNetwork, 'ip'>>();
+
+/** Who runs a node's public address, and where. The service resolveCountry already asks about the same address. */
+export async function resolveNetworkOf(ip: string): Promise<Omit<OwnNetwork, 'ip'> | undefined> {
+  const known = networks.get(ip);
+  if (known || !isPublicIPv4(ip)) return known;
+  try {
+    const res = await fetch(`https://ipwho.is/${ip}`, { signal: AbortSignal.timeout(5000) });
+    const b = (await res.json()) as { success?: boolean; country_code?: string; city?: string; connection?: { asn?: number; isp?: string; org?: string } };
+    if (!res.ok || !b.success) return undefined;
+    const found = { provider: b.connection?.isp || b.connection?.org || undefined, asn: b.connection?.asn || undefined, country: b.country_code || undefined, city: b.city || undefined };
+    networks.set(ip, found);
+    return found;
+  } catch (err) {
+    log.debug('node network lookup failed', { err: (err as Error).message });
+    return undefined;
+  }
+}
+
+/** Public IPv4 with its provider, for the Network page. Same services as resolveOwnPublicIp; the address alone when only the second answers. */
+export async function resolveOwnNetwork(): Promise<OwnNetwork | undefined> {
+  try {
+    const res = await fetch('https://ipwho.is/', { signal: AbortSignal.timeout(5000) });
+    const b = (await res.json()) as { ip?: string; country_code?: string; city?: string; connection?: { asn?: number; isp?: string; org?: string } };
+    if (res.ok && b.ip && isPublicIPv4(b.ip)) {
+      return { ip: b.ip, provider: b.connection?.isp || b.connection?.org || undefined, asn: b.connection?.asn || undefined, country: b.country_code || undefined, city: b.city || undefined };
+    }
+  } catch (err) {
+    log.debug('own network lookup failed', { err: (err as Error).message });
+  }
+  const ip = await resolveOwnPublicIp();
+  return ip ? { ip } : undefined;
+}

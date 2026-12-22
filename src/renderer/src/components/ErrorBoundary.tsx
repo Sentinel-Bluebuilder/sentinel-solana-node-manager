@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '../i18n';
 
 interface Props {
   children: React.ReactNode;
@@ -38,13 +39,12 @@ export class ErrorBoundary extends React.Component<Props, State> {
         >
           <div className="card-header">
             <div className="card-title" style={{ color: 'var(--red)' }}>
-              Something went wrong
+              {t('Something went wrong')}
             </div>
           </div>
           <div className="card-body flex flex-col gap-3">
             <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              The UI hit an unexpected error. Your node keeps running in Docker, this is
-              only the manager window.
+              {t('Something went wrong in this window. Your nodes keep running.')}
             </div>
             <pre
               className="text-[11px] mono-inline p-2 overflow-auto max-h-40"
@@ -55,15 +55,15 @@ export class ErrorBoundary extends React.Component<Props, State> {
                 color: 'var(--text)',
               }}
             >
-              {error.message}
+              {t(error.message)}
               {error.stack ? `\n\n${error.stack.split('\n').slice(0, 6).join('\n')}` : ''}
             </pre>
             <div className="flex gap-2">
               <button className="btn btn-secondary flex-1" onClick={this.reset}>
-                Try again
+                {t('Try again')}
               </button>
               <button className="btn btn-primary flex-1" onClick={this.reload}>
-                Reload window
+                {t('Reload window')}
               </button>
             </div>
           </div>

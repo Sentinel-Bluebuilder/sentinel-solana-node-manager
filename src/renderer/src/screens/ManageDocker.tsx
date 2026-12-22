@@ -1,25 +1,44 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { DataViewport } from '../components/DataViewport';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useKeptState } from '../lib/kept-answers';
 import { PageHeader } from '../components/PageHeader';
 import { MIcon } from '../components/MIcon';
+import { TablePager, usePager, type Pager } from '../components/TablePager';
 import { useApp } from '../store/app';
-import { fmtAmount, fmtBytes } from '../lib/format';
-import type { DockerOverview } from '../../../shared/types';
+import { fmtAmount, fmtBytes, relativeTime, fmtCount } from '../lib/format';
+import type { DeployedNode, DockerDiskSpace, DockerOverview } from '../../../shared/types';
+import { ContainerIllustration } from './ContainerIllustration';
+import './system.css';
+import { intlLocale, rich, t } from '../i18n';
+import { useEvery } from '../lib/every';
 
 const REFRESH_MS = 5000;
 
 export function ManageDocker() {
   const { pushToast, confirm } = useApp();
-  const [overview, setOverview] = useState<DockerOverview | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const nodes = useApp((st) => st.nodes);
+  // The last answer shows at once after a reload or a return to this page, and is read again underneath
+  // (screen audit 2026-12-16: "Checking Docker" over empty cards for ~2 s).
+  const [overview, setOverview] = useKeptState<DockerOverview | null>('docker:overview', null);
+  const [loaded, setLoaded] = useState(() => overview !== null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
-  const timer = useRef<number | null>(null);
+  const [storageRevision, refreshStorage] = useState(0);
+  const pendingCheck = useRef<symbol | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (manual = false) => {
+    if (pendingCheck.current && !manual) return;
+    const check = Symbol();
+    pendingCheck.current = check;
+    if (manual) {
+      setLoading(true);
+      refreshStorage(n => n + 1);
+    }
     try {
       const o = await window.api.docker.overview();
-      setOverview(o);
+      if (pendingCheck.current === check) setOverview(o);
     } catch (e) {
+      if (pendingCheck.current !== check) return;
       setOverview({
         reachable: false,
         error: (e as Error).message,
@@ -29,49 +48,24 @@ export function ManageDocker() {
         sentinelImages: [],
       });
     } finally {
-      setLoaded(true);
-      setLoading(false);
+      if (pendingCheck.current === check) {
+        pendingCheck.current = null;
+        setLoaded(true);
+        setLoading(false);
+      }
     }
   }, []);
 
-  useEffect(() => {
-    void load();
-    timer.current = window.setInterval(() => void load(), REFRESH_MS);
-    return () => {
-      if (timer.current) window.clearInterval(timer.current);
-    };
-  }, [load]);
-
-  const onStart = async () => {
-    setBusy('start');
-    try {
-      const r = await window.api.docker.start();
-      if (r.started) {
-        pushToast({
-          title: 'Docker Desktop is starting',
-          body: 'The daemon typically becomes reachable within 10 to 30 seconds.',
-          tone: 'info',
-        });
-      } else {
-        pushToast({
-          title: 'Unable to launch Docker Desktop',
-          body: r.error ?? 'Install Docker Desktop from docker.com/products/docker-desktop and try again.',
-          tone: 'error',
-        });
-      }
-    } finally {
-      setBusy(null);
-      void load();
-    }
-  };
+  useEvery(() => void load(), REFRESH_MS);
 
   const onForceQuit = async () => {
     const ok = await confirm({
-      title: 'Force-quit Docker Desktop?',
-      body:
-        'Kills all Docker processes, runs wsl --shutdown, and stops com.docker.service. Use this only when Docker is wedged on "Starting the Docker Engine…" and the tray Quit does nothing. Running containers stop immediately.',
+      title: t('Force-quit Docker Desktop?'),
+      body: window.api.platform === 'win32'
+        ? t('This ends Docker processes and shuts down all WSL distributions. Running containers stop immediately.')
+        : t('This ends Docker Desktop and its helper processes. Running containers stop immediately.'),
       tone: 'danger',
-      confirmLabel: 'Force-quit',
+      confirmLabel: t('Force-quit'),
     });
     if (!ok) return;
     setBusy('force-quit');
@@ -80,21 +74,21 @@ export function ManageDocker() {
       const failed = r.steps.filter((s) => !s.ok);
       if (r.quit && failed.length === 0) {
         pushToast({
-          title: 'Docker Desktop terminated',
-          body: `${r.steps.length} steps completed. Wait ~10 seconds before restarting Docker.`,
+          title: t('Docker Desktop terminated'),
+          body: t('{steps} steps completed. Wait ~10 seconds before restarting Docker.', { steps: r.steps.length }),
           tone: 'success',
         });
       } else {
         const failedNames = failed.map((s) => s.name).join(', ') || r.error || 'unknown';
         pushToast({
-          title: 'Force-quit finished with errors',
-          body: `Some steps did not succeed: ${failedNames}.`,
+          title: t('Force-quit finished with errors'),
+          body: t('Some steps did not succeed: {failedNames}.', { failedNames }),
           tone: 'warn',
         });
       }
     } catch (e) {
       pushToast({
-        title: 'Force-quit failed',
+        title: t('Force-quit failed'),
         body: (e as Error).message,
         tone: 'error',
       });
@@ -106,733 +100,637 @@ export function ManageDocker() {
 
   const onStopSentinel = async () => {
     const ok = await confirm({
-      title: 'Stop all Sentinel containers?',
-      body: 'Takes every local Sentinel node offline. Earnings pause until you restart them from My Nodes. Container data stays on disk.',
+      title: t('Stop all Sentinel containers?'),
+      body: t('Takes every local Sentinel node offline. Earnings pause until you restart them from My Nodes. Container data stays on disk.'),
       tone: 'warning',
-      confirmLabel: 'Stop containers',
+      confirmLabel: t('Stop containers'),
     });
     if (!ok) return;
     setBusy('stop-sentinel');
     try {
       const r = await window.api.docker.stopAllSentinel();
       pushToast({
-        title: r.failed > 0 ? 'Stopped with errors' : 'Sentinel containers stopped',
+        title: r.failed > 0 ? t('Stopped with errors') : t('Sentinel containers stopped'),
         body:
-          r.stopped === 0
-            ? 'No running Sentinel containers found.'
-            : `${r.stopped} container${r.stopped === 1 ? '' : 's'} stopped${r.failed > 0 ? ` · ${r.failed} failed` : ''}.`,
+          r.stopped === 0 && r.failed === 0
+            ? t('No running Sentinel containers found.')
+            : (r.stopped === 1 ? (r.failed > 0 ? t('{stopped} container stopped, {failed} failed.', { stopped: r.stopped, failed: r.failed }) : t('{stopped} container stopped.', { stopped: r.stopped })) : (r.failed > 0 ? t('{stopped} containers stopped, {failed} failed.', { stopped: r.stopped, failed: r.failed }) : t('{stopped} containers stopped.', { stopped: r.stopped }))),
         tone: r.failed > 0 ? 'warn' : 'success',
       });
     } catch (e) {
-      pushToast({ title: 'Unable to stop containers', body: (e as Error).message, tone: 'error' });
+      pushToast({ title: t('Unable to stop containers'), body: (e as Error).message, tone: 'error' });
     } finally {
       setBusy(null);
-      void load();
+      void load(true);
     }
   };
 
   const onPrune = async () => {
     const ok = await confirm({
-      title: 'Prune dangling images?',
-      body: 'Drops orphaned image layers from old builds. Tagged dvpnd images are kept.',
+      title: t('Prune dangling images?'),
+      body: t('Removes unused, untagged images across this Docker engine. Tagged node images stay on disk.'),
       tone: 'info',
-      confirmLabel: 'Prune now',
+      confirmLabel: t('Prune now'),
     });
     if (!ok) return;
     setBusy('prune');
     try {
       const r = await window.api.docker.prune();
       pushToast({
-        title: r.removed === 0 ? 'Nothing to prune' : 'Prune complete',
+        title: r.removed === 0 ? t('Nothing to prune') : t('Prune complete'),
         body:
           r.removed === 0
-            ? 'No dangling images found.'
-            : `${r.removed} image${r.removed === 1 ? '' : 's'} removed · ${fmtBytes(r.reclaimedBytes)} reclaimed.`,
+            ? t('No dangling images found.')
+            : (r.removed === 1 ? t('{removed} image removed, {reclaimedBytes} reclaimed.', { removed: r.removed, reclaimedBytes: fmtBytes(r.reclaimedBytes) }) : t('{removed} images removed, {reclaimedBytes} reclaimed.', { removed: r.removed, reclaimedBytes: fmtBytes(r.reclaimedBytes) })),
         tone: 'success',
       });
     } catch (e) {
-      pushToast({ title: 'Unable to prune images', body: (e as Error).message, tone: 'error' });
+      pushToast({ title: t('Unable to prune images'), body: (e as Error).message, tone: 'error' });
     } finally {
       setBusy(null);
-      void load();
+      void load(true);
     }
   };
 
-  return (
-    <div className="flex flex-col h-full min-h-0 gap-3">
-      <PageHeader
-        title="Manage Docker"
-        subtitle="Daemon status, Sentinel containers, and recovery."
-        right={
-          <button
-            className="btn btn-secondary"
-            onClick={() => void load()}
-            disabled={loading}
-          >
-            <MIcon name="refresh" size={14} />
-            {loading ? 'Refreshing…' : 'Refresh'}
-          </button>
-        }
-      />
+  const onOpenSettings = async () => {
+    const r = await window.api.docker.openSettings().catch((e: unknown) => ({ ok: false as const, error: (e instanceof Error ? e.message : String(e)) }));
+    if (r.ok) {
+      pushToast({
+        title: t('Opening Docker Desktop'),
+        body: t('In Docker Desktop, click the gear icon and choose Resources to change memory and cores.'),
+        tone: 'info',
+      });
+    } else {
+      pushToast({
+        title: t('Unable to open Docker Desktop'),
+        body: r.error ?? t('Open Docker Desktop yourself and go to Settings, Resources.'),
+        tone: 'warn',
+      });
+    }
+  };
 
-      <div className="grid grid-cols-12 gap-3">
-        <div className="col-span-12 lg:col-span-8 flex flex-col gap-3">
-          <DaemonCard
-            overview={overview}
-            loaded={loaded}
-            busy={busy}
-            onStart={onStart}
-            onForceQuit={onForceQuit}
-          />
-          <SentinelContainersCard overview={overview} loaded={loaded} />
-          <SentinelImagesCard overview={overview} loaded={loaded} onPrune={onPrune} busy={busy} />
-        </div>
+  const reachable = loaded && !!overview?.reachable;
+  const canForceQuit = loaded && !!overview?.desktop?.installed;
 
-        <div className="col-span-12 lg:col-span-4 flex flex-col gap-3">
-          {loaded && overview?.reachable && (
-            <ActionsCard
-              overview={overview}
-              loaded={loaded}
-              busy={busy}
-              onStart={onStart}
-              onForceQuit={onForceQuit}
-              onStopSentinel={onStopSentinel}
-              onPrune={onPrune}
-            />
-          )}
-          <SystemCard overview={overview} loaded={loaded} />
-        </div>
+  const refresh = (
+    <button className="btn btn-secondary" onClick={() => void load(true)} disabled={loading}>
+      <MIcon name="refresh" size={14} />
+      {loading ? t('Refreshing') : t('Refresh')}
+    </button>
+  );
+
+  if (loaded && !reachable) {
+    return (
+      <div className="sy-page docker-page data-page">
+        <PageHeader title={t('Manage Docker')} subtitle={t('Docker runs the nodes on this computer.')} right={refresh} />
+        <DockerOff
+          overview={overview}
+          busy={busy}
+          nodes={nodes.filter((node) => node.target === 'local')}
+          checking={loading}
+          onRefresh={() => void load(true)}
+          onForceQuit={onForceQuit}
+        />
       </div>
+    );
+  }
+
+  return (
+    <div className="sy-page docker-console data-page">
+      <PageHeader title={t('Manage Docker')} subtitle={t('Docker runs the nodes on this computer.')} right={<>
+        {canForceQuit && <ForceQuitButton busy={busy} onForceQuit={onForceQuit} />}
+        {refresh}
+      </>} />
+
+      <StatusCard overview={overview} loaded={loaded} />
+
+      {!loaded || !overview ? (
+        <div className="card skeleton loading-region data-panel" role="status" aria-busy="true" aria-label={t('Loading')} />
+      ) : (
+        <>
+          <StorageCard revision={storageRevision} />
+          <div className="docker-inventories">
+            <ContainersCard overview={overview} busy={busy} onStopAll={onStopSentinel} />
+            <ImagesCard overview={overview} busy={busy} onPrune={onPrune} />
+          </div>
+          <EngineCard overview={overview} onOpenSettings={() => void onOpenSettings()} />
+        </>
+      )}
     </div>
   );
 }
 
-function DaemonCard({
+// ─── Docker off ───
+
+function dockerRecovery(overview: DockerOverview | null, customSocket: boolean) {
+  const error = overview?.error ?? '';
+  const reason = overview?.reason;
+  const disconnected = /ENOENT|ECONNREFUSED|ECONNRESET|socket hang up/i.test(error);
+  if (/EACCES|EPERM|permission denied|access (?:is )?denied|status code 403/i.test(error)) {
+    return { title: t('Docker access denied'), body: t('Check that your account has permission to use the Docker socket, then check again.'), action: 'check' };
+  }
+  if (/ETIMEDOUT|timed? out|ESOCKETTIMEDOUT/i.test(error)) {
+    return { title: t('Docker took too long to respond'), body: t('If the engine is starting, give it a moment. This page checks again automatically.'), action: 'check' };
+  }
+  if (reason === 'windows-containers') {
+    return { title: t('Docker is running Windows containers'), body: t('Nodes run in a Linux container. Right-click the Docker Desktop icon in the taskbar, choose Switch to Linux containers, then refresh.'), action: 'check' };
+  }
+  if (customSocket && (disconnected || reason)) {
+    return { title: t('Check the Docker socket'), body: t('Check the socket path in Settings, or clear it to let Node Manager find Docker automatically.'), action: 'settings' };
+  }
+  if (reason === 'desktop-not-installed') {
+    return { title: t('Docker Desktop is needed'), body: t('Install Docker Desktop and open it to run nodes on this computer.'), action: 'install' };
+  }
+  if (reason === 'desktop-not-running' || (disconnected && overview?.desktop?.installed)) {
+    return { title: t('Docker Desktop isn’t ready'), body: t('Open Docker Desktop to bring the local engine online. Your containers will appear here when it’s ready.'), action: overview?.desktop?.startable ? 'start' : 'check' };
+  }
+  if (reason === 'engine-not-running' || (disconnected && window.api.platform === 'linux')) {
+    return { title: t('Docker Engine is offline'), body: t('Start the Docker service on this computer. Node Manager will reconnect automatically.'), action: 'check' };
+  }
+  return { title: t('Couldn’t read Docker status'), body: t('Check that the engine is running, then try again.'), action: 'check' };
+}
+
+function DockerOff({
   overview,
-  loaded,
   busy,
-  onStart,
+  nodes,
+  checking,
+  onRefresh,
   onForceQuit,
 }: {
   overview: DockerOverview | null;
-  loaded: boolean;
   busy: string | null;
-  onStart: () => void;
+  nodes: DeployedNode[];
+  checking: boolean;
+  onRefresh: () => void;
   onForceQuit: () => void;
 }) {
-  const reachable = overview?.reachable ?? false;
-  const dotColor = !loaded ? 'var(--text-muted)' : reachable ? 'var(--green)' : 'var(--red)';
-  const headline = !loaded
-    ? 'Probing Docker…'
-    : reachable
-      ? `Docker Engine ${overview?.version ?? ''}`
-      : reasonHeadline(overview?.reason);
-  const sub = !loaded
-    ? 'Querying the local Docker Engine API.'
-    : reachable
-      ? `${overview?.os ?? '—'} · ${overview?.arch ?? ''} · API ${overview?.apiVersion ?? '?'}`
-      : overview?.error ?? 'The Docker daemon is not responding on any socket.';
-  // Render the metric grid when we expect Docker to be reachable. Once
-  // `loaded` is true and we know it's not reachable, swap in the action
-  // buttons. The first paint always shows the grid as a stable skeleton so
-  // the card height doesn't shift between probe and result.
-  const showStats = !loaded || reachable;
-
-  const runtimeBits: string[] = [];
-  if (overview?.os) runtimeBits.push(overview.os);
-  if (overview?.arch) runtimeBits.push(overview.arch);
-  if (overview?.apiVersion) runtimeBits.push(`API ${overview.apiVersion}`);
-
+  const navigate = useApp((state) => state.navigate);
+  const customSocket = useApp((state) => Boolean(state.settings?.dockerSocket?.trim()));
+  const recovery = dockerRecovery(overview, customSocket);
+  const [launch, setLaunch] = useState<'idle' | 'requesting' | 'waiting' | 'slow' | 'failed'>('idle');
+  const [launchError, setLaunchError] = useState('');
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsId = useId();
+  const starting = launch === 'requesting' || launch === 'waiting';
+  useEffect(() => {
+    if (launch !== 'waiting') return;
+    const timer = window.setTimeout(() => setLaunch('slow'), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [launch]);
+  const start = async () => {
+    setLaunchError('');
+    setLaunch('requesting');
+    try {
+      const result = await window.api.docker.start();
+      if (!result.started) throw new Error(result.error || t('The launcher did not start.'));
+      setLaunch('waiting');
+    } catch (error) {
+      setLaunchError(error instanceof Error ? error.message : String(error));
+      setLaunch('failed');
+    }
+    onRefresh();
+  };
+  const launchStatus = recovery.action === 'start' ? launch : 'idle';
+  let { title, body } = recovery;
+  if (launchStatus === 'requesting' || launchStatus === 'waiting') {
+    title = t('Starting Docker Desktop');
+    body = t('Waiting for the local engine. This page checks every five seconds and shows your containers when Docker is ready.');
+  } else if (launchStatus === 'slow') {
+    title = t('Still waiting for Docker');
+    body = t('Open Docker Desktop and check its startup status. Node Manager is still checking for the engine.');
+  } else if (launchStatus === 'failed') {
+    title = t('Docker Desktop didn’t open');
+    body = t('Open Docker Desktop from your applications, or try starting it again here.');
+  }
+  const details = launchStatus === 'failed' ? launchError : overview?.error;
   return (
-    <div className="card">
-      <div className="card-header flex items-center justify-between">
-        <div className="card-title flex items-center gap-2">
-          <MIcon name="deployed_code" size={14} />
-          Docker daemon
-        </div>
-        {loaded && reachable && (
-          <span
-            className="inline-flex items-center gap-1.5 text-[10px]"
-            style={{
-              background: 'color-mix(in srgb, var(--green) 14%, transparent)',
-              border: '1px solid color-mix(in srgb, var(--green) 50%, transparent)',
-              color: 'var(--text)',
-              padding: '2px 8px',
-              borderRadius: 999,
-            }}
-          >
-            <span
-              className="inline-block rounded-full"
-              style={{ width: 6, height: 6, background: 'var(--green)' }}
-            />
-            Connected
-          </span>
-        )}
-      </div>
-      <div className="card-body flex flex-col gap-2">
-        {/* Hero — tinted icon tile + version + runtime line */}
-        <div
-          className="flex items-center gap-2.5 px-2.5 py-2 rounded-md"
-          style={{
-            background: 'var(--bg-input)',
-            border: '1px solid var(--border)',
-          }}
-        >
-          <div
-            className="grid place-items-center rounded-md flex-shrink-0"
-            style={{
-              width: 28,
-              height: 28,
-              background: `color-mix(in srgb, ${dotColor} 18%, transparent)`,
-              color: dotColor,
-            }}
-          >
-            <MIcon name="deployed_code" size={16} />
-          </div>
-          <div className="flex-1 min-w-0">
-            <div
-              className="font-semibold text-[12px] leading-tight truncate"
-              style={{ color: 'var(--text)' }}
-              title={headline}
-            >
-              {headline}
-            </div>
-            <div
-              className="text-[10px] mono-inline truncate"
-              style={{
-                color: loaded && !reachable ? 'var(--red)' : 'var(--text-muted)',
-              }}
-              title={loaded && reachable ? runtimeBits.join(' · ') : sub}
-            >
-              {loaded && reachable
-                ? runtimeBits.join(' · ') || sub
-                : sub}
-            </div>
-          </div>
-        </div>
-
-        {showStats ? (
-          <>
-            {/* Containers section */}
-            <div>
-              <div
-                className="text-[9px] uppercase tracking-wider mb-1"
-                style={{ color: 'var(--text-dim)' }}
-              >
-                Containers
-              </div>
-              <div className="grid grid-cols-4 gap-1">
-                <Stat
-                  label="Total"
-                  value={loaded && overview ? String(overview.containers.total) : '—'}
-                />
-                <Stat
-                  label="Running"
-                  value={loaded && overview ? String(overview.containers.running) : '—'}
-                  accent
-                />
-                <Stat
-                  label="Paused"
-                  value={loaded && overview ? String(overview.containers.paused) : '—'}
-                />
-                <Stat
-                  label="Stopped"
-                  value={loaded && overview ? String(overview.containers.stopped) : '—'}
-                />
-              </div>
-            </div>
-
-            {/* Host capacity section */}
-            <div>
-              <div
-                className="text-[9px] uppercase tracking-wider mb-1"
-                style={{ color: 'var(--text-dim)' }}
-              >
-                Host capacity
-              </div>
-              <div className="grid grid-cols-4 gap-1">
-                <Stat
-                  label="Images"
-                  value={loaded && overview ? String(overview.images.count) : '—'}
-                />
-                <Stat
-                  label="Disk"
-                  value={loaded && overview ? fmtBytes(overview.images.sizeBytes) : '—'}
-                  help="Total image disk usage."
-                />
-                <Stat
-                  label="vCPUs"
-                  value={loaded && overview?.ncpu ? String(overview.ncpu) : '—'}
-                  help="Logical cores Docker advertises to containers."
-                />
-                <Stat
-                  label="Memory"
-                  value={
-                    loaded && overview?.totalMemoryMb
-                      ? fmtBytes(overview.totalMemoryMb * 1024 * 1024)
-                      : '—'
-                  }
-                  help="Total memory Docker advertises to containers."
-                />
-              </div>
-            </div>
-
-          </>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            {overview?.desktop?.startable && (
-              <button
-                className="btn btn-primary"
-                onClick={onStart}
-                disabled={busy !== null}
-              >
-                <MIcon name="play_arrow" size={14} />
-                {busy === 'start' ? 'Starting…' : 'Start Docker Desktop'}
+    <>
+      <section className="card docker-hero sy-in">
+        <div className="docker-intro">
+          <div role="status"><h2>{t(title)}</h2><p className="docker-lead">{t(body)}</p></div>
+          <div className="docker-actions">
+            {recovery.action === 'start' ? (
+              <button className="btn btn-primary" onClick={() => void start()} disabled={busy !== null || starting}>
+                <MIcon name="play_arrow" size={16} />
+                {starting ? t('Starting') : launchStatus === 'failed' ? t('Try again') : t('Start Docker Desktop')}
               </button>
-            )}
-            {!overview?.desktop?.installed && overview?.reason === 'desktop-not-installed' && (
+            ) : recovery.action === 'settings' ? (
+              <button className="btn btn-secondary" onClick={() => navigate({ name: 'settings' })}>{t('Open Settings')}</button>
+            ) : recovery.action === 'install' ? (
               <a
                 className="btn btn-primary"
                 href="https://www.docker.com/products/docker-desktop/"
                 target="_blank"
                 rel="noreferrer"
               >
-                <MIcon name="open_in_new" size={14} />
-                Install Docker Desktop
+                <MIcon name="open_in_new" size={16} />
+                {t('Install Docker Desktop')}
               </a>
+            ) : (
+              <button className="btn btn-secondary" onClick={onRefresh} disabled={checking}>
+                <MIcon name="refresh" size={16} />
+                {checking ? t('Checking') : t('Check again')}
+              </button>
             )}
-            {overview?.desktop?.installed && (
-              <button
-                className="btn btn-danger"
-                onClick={onForceQuit}
-                disabled={busy !== null}
-                title="Use only when Docker is wedged on 'Starting the Docker Engine…'. Kills Docker processes, runs wsl --shutdown, stops com.docker.service."
-              >
-                <MIcon name="bolt" size={14} />
-                {busy === 'force-quit' ? 'Force-quitting…' : 'Force-quit Docker'}
+            {overview?.desktop?.installed && <ForceQuitButton busy={busy} disabled={starting} offline onForceQuit={onForceQuit} />}
+            {details && (
+              <button type="button" className="btn btn-secondary docker-detail-toggle" id={`${detailsId}-toggle`}
+                aria-expanded={detailsOpen} aria-controls={detailsId} onClick={() => setDetailsOpen(open => !open)}>
+                {t('Technical details')}
+                <MIcon name="expand_more" size={16} aria-hidden />
               </button>
             )}
           </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function SentinelContainersCard({
-  overview,
-  loaded,
-}: {
-  overview: DockerOverview | null;
-  loaded: boolean;
-}) {
-  const list = overview?.sentinelContainers ?? [];
-  const reachable = overview?.reachable ?? false;
-  const countLabel = !loaded ? '…' : reachable ? `${list.length} found` : 'unavailable';
-  return (
-    <div className="card">
-      <div className="card-header">
-        <div className="card-title flex items-center gap-2">
-          <MIcon name="dns" size={14} />
-          Sentinel containers
-          <span
-            className="text-[11px] font-normal ml-1"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            {countLabel}
-          </span>
         </div>
-      </div>
-      <div className="card-body" style={{ minHeight: 64 }}>
-        {!loaded ? (
-          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Loading container inventory…
-          </div>
-        ) : !reachable ? (
-          <div className="flex items-start gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-            <MIcon name="info" size={14} />
-            <span>
-              The container inventory is queried from the Docker Engine API. Start Docker Desktop
-              to view your Sentinel containers. Previously deployed containers remain on disk.
-            </span>
-          </div>
-        ) : list.length === 0 ? (
-          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            No containers found with the <code className="mono-inline">sentinel-sol-</code> prefix.
-          </div>
-        ) : (
-          <div
-            className="flex flex-col gap-1"
-            style={{ maxHeight: 220, overflowY: 'auto' }}
-          >
-            {list.map((c) => (
-              <div
-                key={c.id}
-                className="flex items-center justify-between text-xs py-1.5 px-2 rounded"
-                style={{ background: 'var(--bg-input)', border: '1px solid var(--border)' }}
-              >
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="inline-block rounded-full flex-shrink-0"
-                    style={{
-                      width: 8,
-                      height: 8,
-                      background: c.state === 'running' ? 'var(--green)' : 'var(--text-muted)',
-                    }}
-                  />
-                  <span className="font-semibold truncate" style={{ color: 'var(--text)' }}>
-                    {c.name}
+        <ContainerIllustration />
+        {details && (
+          <pre id={detailsId} className="docker-error-detail" role="region" aria-labelledby={`${detailsId}-toggle`}
+            hidden={!detailsOpen} tabIndex={0}>{details}</pre>
+        )}
+      </section>
+
+      <section className="card docker-nodes data-panel">
+        <header>
+          <h2>{rich('Local nodes <0/>', undefined, [<span className="docker-count">{nodes.length}</span>])}</h2>
+          <button className="btn btn-ghost btn-sm" onClick={() => navigate({ name: 'nodes' })}>
+            {t('My Nodes')}{' '}<MIcon name="arrow_forward" size={14} />
+          </button>
+        </header>
+        {nodes.length ? (
+          <ul>
+            {nodes.map((node) => (
+              <li key={node.id}>
+                <button className="docker-node" onClick={() => navigate({ name: 'node-details', id: node.id })}>
+                  <span className="docker-node-icon"><MIcon name="dns" size={20} /></span>
+                  <span className="docker-node-name">
+                    <strong className="node-name-label" dir="auto" title={node.moniker || node.name}>{node.moniker || node.name}</strong>
+                    <span>{t('Port {port}', { port: node.port })}</span>
                   </span>
-                </div>
-                <div className="text-[11px] flex-shrink-0 ml-2" style={{ color: 'var(--text-muted)' }}>
-                  {c.status}
-                </div>
-              </div>
+                  <span className="docker-node-state">
+                    <MIcon name="pause_circle" size={14} />
+                    {overview?.reason ? t('Waiting for Docker') : t('Status unavailable')}
+                  </span>
+                  <MIcon name="chevron_right" size={16} />
+                </button>
+              </li>
             ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function SentinelImagesCard({
-  overview,
-  loaded,
-  onPrune,
-  busy,
-}: {
-  overview: DockerOverview | null;
-  loaded: boolean;
-  onPrune: () => void;
-  busy: string | null;
-}) {
-  const list = overview?.sentinelImages ?? [];
-  const reachable = overview?.reachable ?? false;
-  const countLabel = !loaded ? '…' : reachable ? `${list.length} tagged` : 'unavailable';
-  return (
-    <div className="card">
-      <div className="card-header flex items-center justify-between">
-        <div className="card-title flex items-center gap-2">
-          <MIcon name="layers" size={14} />
-          Sentinel images
-          <span
-            className="text-[11px] font-normal ml-1"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            {countLabel}
-          </span>
-        </div>
-        {reachable && (
-          <button
-            className="btn btn-secondary btn-sm"
-            onClick={onPrune}
-            disabled={busy !== null}
-            title="Removes orphaned image layers left behind by previous builds. Tagged dvpnd images are retained."
-          >
-            <MIcon name="cleaning_services" size={12} />
-            {busy === 'prune' ? 'Pruning…' : 'Prune dangling'}
-          </button>
-        )}
-      </div>
-      <div className="card-body" style={{ minHeight: 64 }}>
-        {!loaded ? (
-          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Loading image inventory…
-          </div>
-        ) : !reachable ? (
-          <div className="flex items-start gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-            <MIcon name="info" size={14} />
-            <span>
-              The image inventory is queried from the Docker Engine API. Start Docker Desktop to
-              view cached <code className="mono-inline">dvpnd</code> images. Previously
-              pulled layers remain on disk while Docker is offline.
-            </span>
-          </div>
-        ) : list.length === 0 ? (
-          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            No <code className="mono-inline">dvpnd</code> images cached yet.
-          </div>
+          </ul>
         ) : (
-          <div
-            className="flex flex-col gap-1"
-            style={{ maxHeight: 220, overflowY: 'auto' }}
-          >
-            {list.map((img) => (
-              <div
-                key={img.id}
-                className="flex items-center justify-between text-xs py-1.5 px-2 rounded mono-inline"
-                style={{ background: 'var(--bg-input)', border: '1px solid var(--border)' }}
-              >
-                <span className="truncate" style={{ color: 'var(--text)' }}>
-                  {img.tag}
-                </span>
-                <span className="ml-2 flex-shrink-0" style={{ color: 'var(--text-muted)' }}>
-                  {fmtBytes(img.sizeBytes)}
-                </span>
-              </div>
-            ))}
-          </div>
+          <p className="docker-empty">{t('No nodes deployed on this computer.')}</p>
         )}
-      </div>
-    </div>
+      </section>
+
+
+    </>
   );
 }
 
-function ActionsCard({
-  overview,
-  loaded,
-  busy,
-  onStart,
-  onForceQuit,
-  onStopSentinel,
-  onPrune,
-}: {
-  overview: DockerOverview | null;
-  loaded: boolean;
-  busy: string | null;
-  onStart: () => void;
-  onForceQuit: () => void;
-  onStopSentinel: () => void;
-  onPrune: () => void;
-}) {
-  const reachable = overview?.reachable ?? false;
-  const hasRunningSentinel =
-    (overview?.sentinelContainers ?? []).some((c) => c.state === 'running');
-  if (!loaded) {
-    return (
-      <div className="card">
-        <div className="card-header">
-          <div className="card-title">Actions</div>
-        </div>
-        <div className="card-body" style={{ minHeight: 96 }}>
-          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Loading available actions…
-          </div>
-        </div>
-      </div>
-    );
-  }
-  return (
-    <div className="card">
-      <div className="card-header">
-        <div className="card-title">Actions</div>
-      </div>
-      <div className="card-body flex flex-col gap-2">
-        {!reachable && overview?.desktop?.startable && (
-          <button
-            className="btn btn-primary w-full"
-            onClick={onStart}
-            disabled={busy !== null}
-          >
-            <MIcon name="play_arrow" size={14} />
-            {busy === 'start' ? 'Starting Docker…' : 'Start Docker Desktop'}
-          </button>
-        )}
-        {reachable && (
-          <>
-            <button
-              className="btn btn-secondary w-full"
-              onClick={onStopSentinel}
-              disabled={busy !== null || !hasRunningSentinel}
-              title={!hasRunningSentinel ? 'No Sentinel containers are currently running.' : undefined}
-            >
-              <MIcon name="stop_circle" size={14} />
-              {busy === 'stop-sentinel' ? 'Stopping…' : 'Stop all Sentinel containers'}
-            </button>
-            <button
-              className="btn btn-secondary w-full"
-              onClick={onPrune}
-              disabled={busy !== null}
-              title="Removes orphaned image layers left behind by previous builds. Tagged dvpnd images are retained."
-            >
-              <MIcon name="cleaning_services" size={14} />
-              {busy === 'prune' ? 'Pruning…' : 'Prune dangling images'}
-            </button>
-          </>
-        )}
-        {overview?.desktop?.installed && (
-          <button
-            className="btn btn-danger w-full"
-            onClick={onForceQuit}
-            disabled={busy !== null}
-            title="Last-resort recovery when Docker Desktop is unresponsive. Terminates all Docker processes, runs wsl --shutdown, and stops com.docker.service via the Service Control Manager."
-          >
-            <MIcon name="bolt" size={14} />
-            {busy === 'force-quit' ? 'Force-quitting…' : 'Force-quit Docker'}
-          </button>
-        )}
-        {reachable && (
-          <div
-            className="text-[11px] leading-relaxed mt-1 pt-2"
-            style={{ borderTop: '1px solid var(--border)', color: 'var(--text-dim)' }}
-          >
-            Last resort when Docker Desktop is stuck starting and the tray
-            menu won't respond. Local nodes stop earning until Docker is back.
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
+// ─── Status ───
 
-function SystemCard({
-  overview,
-  loaded,
-}: {
-  overview: DockerOverview | null;
-  loaded: boolean;
-}) {
-  const { pushToast } = useApp();
-  // Hide once we know Docker isn't reachable. While loading, render a
-  // skeleton with placeholder rows so the right column is the same height
-  // it'll be after data arrives.
-  if (loaded && !overview?.reachable) return null;
-  // Docker engine pool = resources available to containers (on Windows this is
-  // the WSL2 VM allocation, below the host total). Not a per-node reservation.
-  const ramAvailable =
-    overview?.totalMemoryMb
-      ? `${fmtAmount(overview.totalMemoryMb / 1024, 1)} GB`
-      : '—';
-  const coresAvailable = overview?.ncpu ? String(overview.ncpu) : '—';
-  const isLinux = window.api.platform === 'linux';
-  const onOpenSettings = async () => {
-    const r = await window.api.docker.openSettings();
-    if (r.ok) {
-      pushToast({
-        title: 'Opening Docker Desktop',
-        body: 'In Docker Desktop, click the gear icon and choose Resources to change RAM and CPU.',
-        tone: 'info',
-      });
-    } else {
-      pushToast({
-        title: 'Unable to open Docker Desktop',
-        body: r.error ?? 'Open Docker Desktop manually and go to Settings → Resources.',
-        tone: 'warn',
-      });
-    }
-  };
+function StatusCard({ overview, loaded }: { overview: DockerOverview | null; loaded: boolean }) {
+  const reachable = loaded && !!overview?.reachable;
+  const line = reachable
+    ? [overview?.version ? t('Engine {version}', { version: overview.version }) : null, overview?.os ?? null, overview?.arch ?? null]
+        .filter(Boolean)
+        .join(', ')
+    : t('Asking the Docker engine on this computer.');
+  const nodes = overview?.sentinelContainers ?? [];
+  const nodesRunning = nodes.filter((c) => c.state === 'running').length;
   return (
-    <div className="card">
-      <div className="card-header">
-        <div className="card-title flex items-center gap-2">
-          <MIcon name="tune" size={14} />
-          Resources available to containers
-        </div>
+    <section className="card sy-card sy-in docker-overview">
+      <div className="sy-hero" title={line}>
+        <img src="./brand/docker.svg" width="46" height="46" alt="" />
+        <h2 className="sy-hero-title">{reachable ? t('Docker is running') : t('Checking Docker')}</h2>
       </div>
-      <div className="card-body flex flex-col gap-3">
-        <div className="grid grid-cols-2 gap-2">
-          <Stat
-            label="RAM available"
-            value={ramAvailable}
-            help="Memory the Docker engine makes available to containers (on Windows this is the WSL2 VM allocation, typically below the host total). Change this in Docker Desktop → Settings → Resources."
+      {reachable && overview && (
+        <dl className="sy-strip sy-strip-top">
+          <StripCell
+            label={t('Nodes running')}
+            value={fmtCount(nodesRunning)}
+            title={t('of {nodes} on this computer', { nodes: nodes.length })}
           />
-          <Stat
-            label="Cores available"
-            value={coresAvailable}
-            help="Logical CPU cores the Docker engine makes available to containers (on Windows this is the WSL2 VM allocation). Change this in Docker Desktop → Settings → Resources."
+          <StripCell
+            label={t('Containers running')}
+            value={fmtCount(overview.containers.running)}
+            title={[
+              t('of {total} in Docker', { total: overview.containers.total }),
+              t('{paused} paused, {stopped} stopped', { paused: overview.containers.paused, stopped: overview.containers.stopped }),
+            ].join('\n')}
           />
-        </div>
-        <div className="text-[11px] leading-snug" style={{ color: 'var(--text-dim)' }}>
-          A bigger pool lets one node serve more concurrent users.
-          {isLinux
-            ? ' On Linux, edit /etc/docker/daemon.json and restart the daemon.'
-            : ' Edit these in Docker Desktop → Settings → Resources.'}
-        </div>
-        {!isLinux && (
-          <button
-            className="btn btn-secondary btn-sm w-full"
-            onClick={() => void onOpenSettings()}
-            title="Brings Docker Desktop to the front. Once it's open, click the gear icon and choose Resources. Changing reservations there triggers a Docker restart, which stops running containers."
-          >
-            <MIcon name="open_in_new" size={12} />
-            Open Docker Desktop
-          </button>
-        )}
-        <div
-          className="flex flex-col gap-1.5 text-xs pt-2"
-          style={{ borderTop: '1px solid var(--border)' }}
-        >
-          <div
-            className="text-[10px] uppercase tracking-wider"
-            style={{ color: 'var(--text-dim)' }}
-          >
-            Daemon
-          </div>
-          <Row k="Engine" v={overview?.version ?? '—'} />
-          <Row k="API" v={overview?.apiVersion ?? '—'} />
-          <Row k="OS" v={overview?.os ?? '—'} />
-          <Row k="Kernel" v={overview?.kernel ?? '—'} />
-          <Row k="Arch" v={overview?.arch ?? '—'} />
-          <Row k="Root dir" v={overview?.rootDir ?? '—'} mono />
-        </div>
-      </div>
-    </div>
+          <StripCell
+            label={t('Engine memory')}
+            // Memory counts in 1024s and says so (docs/NUMBERS-SCREENS.md), the same figure as on System.
+            value={overview.totalMemoryMb ? fmtAmount(overview.totalMemoryMb / 1024, 2) : '—'}
+            unit={overview.totalMemoryMb ? 'GiB' : undefined}
+            title={t('The memory Docker gives its containers. On Windows this is usually less than the computer has.')}
+          />
+          <StripCell
+            label={t('Engine CPU')}
+            value={overview.ncpu ? fmtAmount(overview.ncpu, 0) : '—'}
+            unit={overview.ncpu === 1 ? t('core') : overview.ncpu ? t('cores') : undefined}
+            title={t('The processor cores Docker gives its containers.')}
+          />
+        </dl>
+      )}
+    </section>
   );
 }
 
-function Row({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
-  return (
-    <div className="flex items-center justify-between gap-2">
-      <span style={{ color: 'var(--text-muted)' }}>{k}</span>
-      <span
-        className={`truncate ${mono ? 'mono-inline' : ''}`}
-        style={{ color: 'var(--text)' }}
-        title={v}
-      >
-        {v}
-      </span>
-    </div>
-  );
-}
-
-function Stat({
+function StripCell({
   label,
   value,
-  accent,
-  help,
+  unit,
+  title,
 }: {
   label: string;
   value: string;
-  accent?: boolean;
-  help?: string;
+  unit?: string;
+  title?: string;
 }) {
   return (
-    <div
-      className="flex flex-col items-center justify-center text-center gap-0.5 px-1.5 py-1.5 rounded"
-      style={{
-        background: 'var(--bg-input)',
-        border: '1px solid var(--border)',
-        minHeight: 44,
-      }}
-      title={help}
-    >
-      <div
-        className="text-[9px] uppercase tracking-wider"
-        style={{ color: 'var(--text-muted)' }}
-      >
-        {label}
-      </div>
-      <div
-        className="font-semibold text-[13px] leading-none tabular-nums truncate max-w-full"
-        style={{ color: accent ? 'var(--accent)' : 'var(--text)' }}
-      >
-        {value}
-      </div>
+    <div className="sy-cell" title={title}>
+      <dt className="sy-label">{label}</dt>
+      <dd className="sy-figure">{value}{unit && <span className="docker-overview-unit"> {unit}</span>}</dd>
     </div>
   );
 }
 
-function reasonHeadline(reason: DockerOverview['reason']): string {
-  switch (reason) {
-    case 'desktop-not-installed':
-      return 'Docker Desktop is not installed';
-    case 'desktop-not-running':
-      return 'Docker Desktop is not running';
-    case 'engine-not-running':
-      return 'The Docker Engine is not running';
-    default:
-      return 'The Docker daemon is unreachable';
-  }
+// ─── Lists ───
+
+function newestFirst(a: { createdUnix: number; id: string }, b: { createdUnix: number; id: string }) {
+  return b.createdUnix - a.createdUnix || a.id.localeCompare(b.id);
 }
 
+function InventoryTable({ headingId, columns, empty, pager, children }: {
+  headingId: string;
+  columns: readonly string[];
+  empty: string;
+  pager: Pager;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <DataViewport className="docker-inventory-scroll" empty={pager.total === 0} fullPage={pager.fullPage} key={`${pager.page}:${pager.pageSize}`}>
+        <table className="tbl docker-inventory-table" aria-labelledby={headingId}>
+          <thead>
+            <tr>{columns.map(column => <th key={column} scope="col">{column}</th>)}</tr>
+          </thead>
+          <tbody>
+            {pager.total > 0 ? children : (
+              <tr><td colSpan={columns.length} className="docker-inventory-empty">{empty}</td></tr>
+            )}
+          </tbody>
+        </table>
+      </DataViewport>
+      <nav className="docker-inventory-pages" aria-labelledby={headingId}>
+        <TablePager pager={pager} compact />
+      </nav>
+    </>
+  );
+}
+
+function compactExitAge(age: string): string {
+  if (age.toLowerCase() === 'less than a second ago') return t('just now');
+  const reading = /^(?:about )?(\d+|an?) (second|minute|hour|day|week|month|year)s? ago$/i.exec(age);
+  if (!reading) return age;
+  const amount = /^an?$/i.test(reading[1]) ? 1 : Number(reading[1]);
+  const unit = reading[2].toLowerCase() as Intl.RelativeTimeFormatUnit;
+  return new Intl.RelativeTimeFormat(intlLocale() ?? 'en', { style: 'narrow' }).format(-amount, unit);
+}
+
+function ContainerStatus({ state, status }: { state: string; status: string }) {
+  const exit = state === 'exited' ? /^Exited \((-?\d+)\)(?: (.+))?$/i.exec(status.trim()) : null;
+  const failed = exit !== null && Number(exit[1]) !== 0;
+  const detail = exit ? compactExitAge(exit[2] ?? '') : status;
+  const tone = state === 'running' ? 'green' : failed ? 'red' : 'off';
+  const label = state === 'running' ? t('Running') : state === 'exited'
+    ? (failed ? t('Stopped with errors') : t('Stopped')) : state;
+
+  return (
+    <td title={status || undefined}>
+      <div className="docker-container-state"><span className={`sy-tag sy-tone-${tone}`}>{label}</span></div>
+      {detail && <small className="tbl-sub">{detail}</small>}
+    </td>
+  );
+}
+
+function ContainersCard({
+  overview,
+  busy,
+  onStopAll,
+}: {
+  overview: DockerOverview;
+  busy: string | null;
+  onStopAll: () => void;
+}) {
+  const headingId = useId();
+  const list = useMemo(() => [...overview.sentinelContainers].sort(newestFirst), [overview.sentinelContainers]);
+  const pager = usePager(list.length, 'docker-containers-page-size');
+  const anyRunning = list.some((c) => c.state === 'running');
+  return (
+    <section aria-labelledby={headingId} className="card sy-card sy-in docker-inventory docker-containers" style={{ animationDelay: '40ms' }}>
+      <header className="card-header sy-head">
+        <div className="sy-head-main">
+          <MIcon name="dns" size={16} />
+          <h2 className="card-title" id={headingId}>{t('Node containers')}</h2>
+          <span className="title-count">{list.length}</span>
+        </div>
+        <button
+          className="btn btn-danger btn-sm"
+          onClick={onStopAll}
+          disabled={busy !== null || !anyRunning}
+          title={
+            anyRunning
+              ? t('Takes every node on this computer offline. Start them again from My Nodes.')
+              : t('No node is running.')
+          }
+        >
+          <MIcon name="stop" size={14} />
+          {busy === 'stop-sentinel' ? t('Stopping') : t('Stop all')}
+        </button>
+      </header>
+      <InventoryTable headingId={headingId} columns={[t('Container'), t('Status'), t('Published ports')]}
+        empty={t('No node containers yet. Deploy a node on this computer to create one.')} pager={pager}>
+        {list.slice(pager.rowStart, pager.rowEnd).map(c => (
+          <tr key={c.id}>
+            <th scope="row">
+              <strong className="tbl-line" title={c.name}><bdi dir="ltr">{c.name}</bdi></strong>
+              <small className="tbl-sub" title={c.image}><bdi dir="ltr">{c.image}</bdi></small>
+            </th>
+            <ContainerStatus state={c.state} status={c.status} />
+            <td className="docker-container-ports">
+              {c.publishedPorts?.length ? (
+                <ul>
+                  {c.publishedPorts.map((port) => <li key={port}><bdi className="row-text" dir="ltr" title={port}>{port}</bdi></li>)}
+                </ul>
+              ) : '—'}
+            </td>
+          </tr>
+        ))}
+      </InventoryTable>
+    </section>
+  );
+}
+
+function ImagesCard({
+  overview,
+  busy,
+  onPrune,
+}: {
+  overview: DockerOverview;
+  busy: string | null;
+  onPrune: () => void;
+}) {
+  const headingId = useId();
+  const list = useMemo(() => [...overview.sentinelImages].sort(newestFirst), [overview.sentinelImages]);
+  const pager = usePager(list.length, 'docker-images-page-size');
+  return (
+    <section aria-labelledby={headingId} className="card sy-card sy-in docker-inventory" style={{ animationDelay: '80ms' }}>
+      <header className="card-header sy-head">
+        <div className="sy-head-main">
+          <MIcon name="layers" size={16} />
+          <h2 className="card-title" id={headingId}>{t('Node images')}</h2>
+          <span className="title-count">{list.length}</span>
+        </div>
+        <button
+          className="btn btn-secondary btn-sm"
+          onClick={onPrune}
+          disabled={busy !== null}
+          title={t('Removes leftover layers from old builds. Node images are kept.')}
+        >
+          <MIcon name="cleaning_services" size={14} />
+          {busy === 'prune' ? t('Cleaning') : t('Clean up')}
+        </button>
+      </header>
+      <InventoryTable headingId={headingId} columns={[t('Tag'), t('Containers'), t('Size')]}
+        empty={t('No node images yet. The first deploy downloads one.')} pager={pager}>
+        {list.slice(pager.rowStart, pager.rowEnd).map(img => (
+          <tr key={img.id}>
+            <th scope="row">
+              <strong className="row-text" title={img.tag}>{img.tag}</strong>
+              {img.createdUnix > 0 && <small>{t('Created')}: {relativeTime(new Date(img.createdUnix * 1000).toISOString())}</small>}
+            </th>
+            <td>{img.containerCount ?? '—'}</td>
+            <td>{fmtBytes(img.sizeBytes)}</td>
+          </tr>
+        ))}
+      </InventoryTable>
+    </section>
+  );
+}
+
+// ─── Engine ───
+
+function EngineCard({
+  overview,
+  onOpenSettings,
+}: {
+  overview: DockerOverview;
+  onOpenSettings: () => void;
+}) {
+  const isLinux = window.api.platform === 'linux';
+  return (
+    <section className="card docker-engine sy-in" style={{ animationDelay: '40ms' }}>
+      <header className="docker-engine-heading">
+        <h2>{t('Engine')}</h2>
+        <dl className="docker-engine-versions">
+          <KeyValue k={t('Version')} v={overview.version} />
+          <KeyValue k="API" v={overview.apiVersion} />
+        </dl>
+        <div className="docker-engine-settings">
+          <p className="sy-caption">
+            {isLinux
+              ? t('Adjust CPU and memory in /etc/docker/daemon.json, then restart Docker.')
+              : t('Adjust CPU and memory in Settings → Resources.')}
+          </p>
+          {!isLinux && !window.api.simulation?.active && (
+            <button type="button" className="btn btn-secondary btn-sm" onClick={onOpenSettings}
+              title={t('Changing these restarts Docker, which stops running nodes.')}>
+              <MIcon name="open_in_new" size={14} />{t('Open Docker Desktop')}
+            </button>
+          )}
+        </div>
+      </header>
+      <dl className="docker-engine-details">
+        <KeyValue k={t('System')} v={overview.os} />
+        <KeyValue k={t('Processor type')} v={overview.arch} mono />
+        <KeyValue k={t('Runtime')} v={overview.defaultRuntime} mono />
+        <KeyValue k={t('Kernel')} v={overview.kernel} mono />
+        <KeyValue k={t('Data folder')} v={overview.rootDir} mono />
+        <KeyValue k={t('Storage driver')} v={overview.storageDriver} mono />
+        <KeyValue k={t('Logging driver')} v={overview.loggingDriver} mono />
+      </dl>
+    </section>
+  );
+}
+
+function KeyValue({ k, v, mono }: { k: string; v?: string; mono?: boolean }) {
+  return (
+    <div>
+      <dt className="sy-caption">{k}</dt>
+      <dd className={mono ? 'sy-mono' : 'sy-text'}>{v || '—'}</dd>
+    </div>
+  );
+}
+
+function ForceQuitButton({ busy, disabled, offline, onForceQuit }: {
+  busy: string | null; disabled?: boolean; offline?: boolean; onForceQuit: () => void;
+}) {
+  return (
+    <button type="button" className="btn btn-danger" onClick={onForceQuit} disabled={disabled || busy !== null}
+      title={offline ? t('Force-quit if Docker is stuck starting and the tray menu won’t respond.') :
+        t('Force-quit if Docker stops responding. Local nodes stop until Docker restarts.')}>
+      <MIcon name="power_settings_new" size={14} />
+      {busy === 'force-quit' ? t('Force-quitting') : t('Force-quit Docker')}
+    </button>
+  );
+}
+
+function StorageCard({ revision }: { revision: number }) {
+  const [usage, setUsage] = useKeptState<DockerDiskSpace | null>('docker:disk', null);
+  const [updatedAt, setUpdatedAt] = useState('');
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>(() => (usage ? 'ready' : 'loading'));
+  useEffect(() => {
+    let current = true;
+    // A kept answer stays on screen while the next one is read.
+    if (!usage) setStatus('loading');
+    (async () => {
+      try {
+        const next = await window.api.docker.diskSpace();
+        if (current) { setUsage(next); setUpdatedAt(new Date().toISOString()); setStatus('ready'); }
+      } catch (err) {
+        console.warn('[docker] disk space read failed', (err as Error)?.message ?? String(err));
+        if (current) { setUsage(null); setStatus('failed'); }
+      }
+    })();
+    return () => { current = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read again only on a new revision
+  }, [revision]);
+  const groups = [
+    ['images', t('Images')], ['containers', t('Containers')], ['volumes', t('Volumes')], ['buildCache', t('Build cache')],
+  ] as const;
+  return (
+    <section className="card docker-storage" aria-labelledby="docker-storage-title">
+      <header className="card-header sy-head docker-storage-head">
+        <div className="sy-head-main"><MIcon name="storage" size={17} /><h2 className="card-title" id="docker-storage-title">{t('Docker storage')}</h2></div>
+        <span className="sy-caption docker-storage-status" role="status">{status === 'loading' ? t('Checking') : status === 'failed' ? t('Not available') :
+          t('Updated {when}', { when: relativeTime(updatedAt) })}</span>
+      </header>
+      <dl className="docker-storage-grid">
+        {groups.map(([key, label]) => {
+          const metric = usage?.[key];
+          const reclaimable = metric?.reclaimable === undefined ? undefined : `${t('Reclaimable')} ${fmtBytes(metric.reclaimable)}`;
+          return (
+            <div key={key}>
+              <dt><span>{label}</span>{metric?.count !== undefined && <> <bdi className="docker-storage-count">{fmtCount(metric.count)}</bdi></>}</dt>
+              <dd className="docker-storage-size" title={reclaimable}>
+                <bdi dir="ltr">{metric?.bytes === undefined ? '—' : fmtBytes(metric.bytes)}</bdi>
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+    </section>
+  );
+}

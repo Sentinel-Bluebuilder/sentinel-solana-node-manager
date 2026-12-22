@@ -1,3 +1,4 @@
+import { sessionIsOpen } from '../../shared/usage';
 import { PublicKey } from '@solana/web3.js';
 import { CTL_HOME, DAEMON_SOCKET } from './docker';
 import { MINT, PROGRAM_ID } from './chain';
@@ -50,9 +51,14 @@ export function parseCtlJson<T>(output: string): T {
 }
 
 function check(res: ExecResult, what: string): string {
-  if (res.exitCode === -1) throw new Error(`Cancelled while ${what}.`);
-  if (res.exitCode === 124) throw new Error(`Timed out while ${what}.`);
-  if (res.exitCode !== 0) throw new Error(`${what} failed: ${describeFailure(res.output)}`);
+  // Placeholder names match the catalog keys (tests/unit/i18n.test.ts reads them from here).
+  const step = what;
+  if (res.exitCode === -1) throw new Error(`Cancelled while ${step}.`);
+  if (res.exitCode === 124) throw new Error(`Timed out while ${step}.`);
+  if (res.exitCode !== 0) {
+    const reason = describeFailure(res.output);
+    throw new Error(`This step failed (${step}): ${reason}`);
+  }
   return res.output;
 }
 
@@ -77,6 +83,16 @@ export async function ctlDaemon<T>(rt: NodeRuntime, args: string[], what: string
   return parseCtlJson<T>(check(await daemonExec(rt, args, timeoutMs), what));
 }
 
+/** Compute units to expect of one dvpnctl transaction: its fee setting is per transaction, ours per unit. */
+const CTL_COMPUTE_UNITS = 150_000;
+
+/** The priority fee of Settings in dvpnctl's terms. 0 lets dvpnctl choose, at most 0.0001 SOL. */
+export function ctlPriorityFee(microLamports: number): { mode: 'auto' | 'fixed'; lamports: number; max: number } {
+  if (!(microLamports > 0)) return { mode: 'auto', lamports: 0, max: 100_000 };
+  const lamports = Math.ceil((microLamports * CTL_COMPUTE_UNITS) / 1_000_000);
+  return { mode: 'fixed', lamports, max: Math.max(100_000, lamports) };
+}
+
 /**
  * dvpnctl cli config pointing at our RPC, signing with keys/owner.json.
  *
@@ -91,7 +107,8 @@ export async function ctlDaemon<T>(rt: NodeRuntime, args: string[], what: string
  * table in the other, and both default to "owner". No daemon flag is passed, since
  * each version rejects the other's.
  */
-export function ctlConfigToml(rpcUrl: string, daemonSocket: string = DAEMON_SOCKET): string {
+export function ctlConfigToml(rpcUrl: string, daemonSocket: string = DAEMON_SOCKET, priorityFeeMicroLamports = 0): string {
+  const fee = ctlPriorityFee(priorityFeeMicroLamports);
   const ws = rpcUrl.replace(/^http/, 'ws');
   return [
     "output = 'json'",
@@ -117,11 +134,11 @@ export function ctlConfigToml(rpcUrl: string, daemonSocket: string = DAEMON_SOCK
     'confirm_timeout = 90000000000',
     'loaded_data_limit = 8388608',
     'loaded_data_limit_bytes = 8388608',
-    'max_priority_fee = 100000',
-    'max_priority_fee_lamports = 100000',
-    'priority_fee = 0',
-    'priority_fee_lamports = 0',
-    "priority_fee_mode = 'auto'",
+    `max_priority_fee = ${fee.max}`,
+    `max_priority_fee_lamports = ${fee.max}`,
+    `priority_fee = ${fee.lamports}`,
+    `priority_fee_lamports = ${fee.lamports}`,
+    `priority_fee_mode = '${fee.mode}'`,
     'retries = 5',
     'retry_delay = 3000000000',
     '',
@@ -284,7 +301,10 @@ export interface TxResult {
 }
 
 function sig(r: TxResult, what: string): string {
-  if (!r?.signature) throw new Error(`${what}: dvpnctl returned no signature`);
+  if (!r?.signature) {
+    const step = what;
+    throw new Error(`No transaction signature came back for ${step}.`);
+  }
   return r.signature;
 }
 
@@ -321,54 +341,40 @@ export async function openNode(rt: NodeRuntime, a: OpenNodeArgs, opts?: CtlOptio
     'opening the node on chain',
     opts,
   );
-  return sig(r, 'open_node');
+  return sig(r, 'opening the node');
 }
 
+/** True for an RPC rate limit (the public devnet RPC answers 429 under normal load). */
+export function isRateLimited(message: string): boolean {
+  return /\b429\b|rate limit/i.test(message);
+}
+
+/**
+ * The node account. A read, so a rate-limited attempt is retried (3 s, then 6 s): one 429 from the
+ * public RPC must not fail a node test that already moved its bytes.
+ */
 export async function showNode(rt: NodeRuntime, address: string, opts?: CtlOptions): Promise<ChainNode | null> {
-  try {
-    return decodeNode(await ctl<Wrapped<RawNode>>(rt, ['node', 'show', address], 'reading the node account', opts));
-  } catch (err) {
-    if (isNotFound((err as Error).message)) return null;
-    throw err;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return decodeNode(await ctl<Wrapped<RawNode>>(rt, ['node', 'show', address], 'reading the node account', opts));
+    } catch (err) {
+      const message = (err as Error).message;
+      if (isNotFound(message)) return null;
+      if (attempt >= 3 || !isRateLimited(message)) throw err;
+      log.warn('node account read was rate-limited; retrying', { address, attempt });
+      await new Promise((resolve) => setTimeout(resolve, 3000 * attempt));
+    }
   }
 }
 
 export async function listNode(rt: NodeRuntime, address: string, opts?: CtlOptions): Promise<string> {
-  return sig(await ctl<TxResult>(rt, ['node', 'list-node', '--node', address], 'listing the node', opts), 'list_node');
-}
-
-export async function delistNode(rt: NodeRuntime, address: string, opts?: CtlOptions): Promise<string> {
-  return sig(await ctl<TxResult>(rt, ['node', 'delist-node', '--node', address], 'delisting the node', opts), 'delist_node');
+  return sig(await ctl<TxResult>(rt, ['node', 'list-node', '--node', address], 'listing the node', opts), 'listing the node');
 }
 
 export async function closeNode(rt: NodeRuntime, address: string, owner: string, opts?: CtlOptions): Promise<string> {
   return sig(
     await ctl<TxResult>(rt, ['node', 'close-node', '--node', address, '--rent-payer', owner], 'closing the node (bond to unbonding)', opts),
-    'close_node',
-  );
-}
-
-export async function withdrawNodeRevenue(
-  rt: NodeRuntime,
-  a: { node: string; owner: string; ownerToken: string; vault: string; amountBase: number },
-  opts?: CtlOptions,
-): Promise<string> {
-  return sig(
-    await ctl<TxResult>(
-      rt,
-      [
-        'node', 'withdraw-node-revenue',
-        '--node', a.node,
-        '--owner', a.owner,
-        '--amount', String(a.amountBase),
-        '--owner-token', a.ownerToken,
-        '--mint', MINT,
-        '--vault', a.vault,
-      ],
-      'withdrawing node revenue',
-      opts,
-    ),
-    'withdraw_node_revenue',
+    'closing the node',
   );
 }
 
@@ -391,7 +397,7 @@ export async function withdrawNodeBond(
       'withdrawing the node bond',
       opts,
     ),
-    'withdraw_node_bond',
+    'withdrawing the node bond',
   );
 }
 
@@ -423,9 +429,62 @@ export interface DaemonSession {
   [k: string]: unknown;
 }
 
+export async function daemonSessionHistory(rt: NodeRuntime, call: typeof ctlDaemon = ctlDaemon): Promise<DaemonSession[]> {
+  const r = await call<DaemonSession[] | { sessions?: DaemonSession[] }>(rt, ['node', 'sessions'], 'listing sessions');
+  return Array.isArray(r) ? r : (r.sessions ?? []);
+}
+
+const SESSION_PAGE = 500;
+/** 1,000 pages = 500,000 sessions in one read; more means the daemon repeats itself. */
+const SESSION_PAGES_MAX = 1000;
+
+export interface SessionRead {
+  rows: DaemonSession[];
+  /** The node's time of this read: pass it as `since` next time. Undefined when the image cannot page (before 0.3.10). */
+  asOf?: number;
+  /** False when the node may have left sessions out. */
+  complete: boolean;
+}
+
+/**
+ * All sessions, page by page; with `since` (a former `asOf`) the open ones and those that changed after it.
+ * An image without paging gives its newest 500.
+ */
+export async function daemonSessionPages(rt: NodeRuntime, since?: number, call: typeof ctlDaemon = ctlDaemon): Promise<SessionRead> {
+  type Page = { sessions?: DaemonSession[]; next_page_token?: string; as_of?: number | string };
+  const rows: DaemonSession[] = [];
+  let token = '';
+  let asOf: number | undefined;
+  for (let page = 0; page < SESSION_PAGES_MAX; page++) {
+    const args = ['node', 'sessions', '--page-size', String(SESSION_PAGE)];
+    if (token) args.push('--page-token', token);
+    else if (since) args.push('--updated-since', String(since));
+    let r: Page;
+    try {
+      r = await call<Page>(rt, args, 'listing sessions');
+    } catch (err) {
+      if (page > 0 || !/unknown flag/i.test((err as Error).message)) throw err;
+      return daemonSessionList(rt, call);
+    }
+    rows.push(...(r.sessions ?? []));
+    const at = Number(r.as_of ?? 0);
+    // A new command line against an older daemon: the flags were ignored.
+    if (!(at > 0)) return { rows, complete: rows.length < SESSION_PAGE };
+    asOf ??= at;
+    token = r.next_page_token ?? '';
+    if (!token) return { rows, asOf, complete: true };
+  }
+  throw new Error('listing sessions: the node did not stop sending pages');
+}
+
+/** The newest 500 sessions: all an image before 0.3.10 can give. */
+export async function daemonSessionList(rt: NodeRuntime, call: typeof ctlDaemon = ctlDaemon): Promise<SessionRead> {
+  const rows = await daemonSessionHistory(rt, call);
+  return { rows, complete: rows.length < SESSION_PAGE };
+}
+
 export async function daemonSessions(rt: NodeRuntime): Promise<DaemonSession[]> {
-  const r = await ctlDaemon<DaemonSession[] | { sessions?: DaemonSession[] }>(rt, ['node', 'sessions'], 'listing sessions');
-  return liveSessions(Array.isArray(r) ? r : (r.sessions ?? []));
+  return liveSessions(await daemonSessionHistory(rt));
 }
 
 /**
@@ -433,7 +492,7 @@ export async function daemonSessions(rt: NodeRuntime): Promise<DaemonSession[]> 
  * closed 7 s after it opened, NM-C9 T9 f). Only the others are live.
  */
 export function liveSessions(all: DaemonSession[]): DaemonSession[] {
-  return all.filter((s) => String(s.status ?? '').toLowerCase() !== 'closed');
+  return all.filter((s) => sessionIsOpen(s.status));
 }
 
 export async function daemonRedeem(rt: NodeRuntime): Promise<unknown> {
@@ -455,6 +514,8 @@ export interface ChainLease {
   address: string;
   provider?: string;
   escrow: number;
+  /** Paid out of the escrow so far; undefined when the tool did not say. */
+  redeemed?: number;
   ratePerHour?: number;
   openedAt?: number;
   status?: number | string;
@@ -469,6 +530,7 @@ export async function searchLeases(rt: NodeRuntime, node: string, opts?: CtlOpti
       address: r.address,
       provider: typeof v.provider === 'string' ? v.provider : undefined,
       escrow: num(v.escrow) ?? 0,
+      redeemed: num(v.redeemed),
       ratePerHour: num(v.ratePerHour ?? v.rate_per_hour ?? v.pricePerHour ?? v.price_per_hour),
       openedAt: num(v.openedAt ?? v.opened_at),
       status: typeof v.status === 'number' || typeof v.status === 'string' ? v.status : undefined,

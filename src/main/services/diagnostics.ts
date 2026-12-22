@@ -3,20 +3,26 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import AdmZip from 'adm-zip';
 import { readStore } from './store';
+import { rpcUsageToday } from './background';
 import { getSettings, redactSettings } from './settings';
-import { logDir, log } from './logger';
-import type { NodeLogExportRequest } from '../../shared/types';
+import { log, redactText } from './logger';
+import { eventsOf, knownNodeWallets, nodeBelongsTo } from './wallet-scope';
+import type { NodeLogExportRequest, WalletState } from '../../shared/types';
 
 /**
  * Diagnostics bundle shared by the GUI (save dialog) and the CLI (temp dir):
- * sanitized store (no key backups, no secrets), redacted settings (no RPC API
- * keys), build meta, app logs. Never anything a user would regret sharing.
+ * The connected wallet's sanitized records, redacted settings, and build metadata.
+ * Device-wide logs have no wallet ownership and are left out.
  */
-export async function writeDiagnosticsZip(targetZip: string): Promise<void> {
+export async function writeDiagnosticsZip(targetZip: string, expected?: WalletState | null): Promise<void> {
   const store = await readStore();
+  const session = store.wallet;
+  if (expected !== undefined && session !== expected) throw new Error('The connected wallet changed. Check the wallet and try again.');
+  const wallet = store.wallet?.address;
+  const marks = knownNodeWallets(store);
   const sanitizedStore = {
-    wallet: store.wallet ? { address: store.wallet.address, createdAt: store.wallet.createdAt, secretKind: store.wallet.secretKind } : null,
-    nodes: store.nodes.map((n) => ({
+    wallet: session ? { address: session.address, createdAt: session.createdAt, secretKind: session.secretKind } : null,
+    nodes: (wallet ? store.nodes.filter((node) => nodeBelongsTo(node, wallet, store)) : []).map((n) => ({
       id: n.id,
       moniker: n.moniker,
       target: n.target,
@@ -29,8 +35,8 @@ export async function writeDiagnosticsZip(targetZip: string): Promise<void> {
       host: n.host,
       port: n.port,
     })),
-    testChannels: store.testChannels ?? [],
-    eventsLast50: store.events.slice(0, 50),
+    testChannels: wallet ? (store.testChannels ?? []).filter((channel) => channel.wallet === wallet) : [],
+    eventsLast50: wallet ? eventsOf(wallet, store.events, marks).slice(0, 50) : [],
   };
   const settings = await getSettings();
   const zip = new AdmZip();
@@ -52,14 +58,20 @@ export async function writeDiagnosticsZip(targetZip: string): Promise<void> {
       ),
     ),
   );
-  zip.addFile('store.json', Buffer.from(JSON.stringify(sanitizedStore, null, 2)));
+  // Event texts hold raw error messages (a failed deploy quotes the RPC URL it called, API key included): the
+  // bundle is made to be sent to someone else, so every text in it gets the log's scrub.
+  zip.addFile('store.json', Buffer.from(JSON.stringify(sanitizedStore, (_key, value: unknown) => typeof value === 'string' ? redactText(value) : value, 2)));
+  zip.addFile('rpc-usage.json', Buffer.from(JSON.stringify(await rpcUsageToday(), null, 2)));
   zip.addFile('settings.json', Buffer.from(JSON.stringify(redactSettings(settings), null, 2)));
-  try {
-    for (const f of await fs.readdir(logDir())) zip.addFile(`logs/${f}`, await fs.readFile(path.join(logDir(), f)));
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') log.warn('diagnostics: log dir unreadable', { err: (err as Error).message });
+  const current = await readStore();
+  const currentMarks = knownNodeWallets(current);
+  if (current.wallet !== session || (wallet && sanitizedStore.nodes.some((node) => currentMarks[node.id] !== wallet)) ||
+      (wallet && sanitizedStore.eventsLast50.some((event) => event.relatedNodeId && currentMarks[event.relatedNodeId] !== wallet))) {
+    throw new Error('The connected wallet changed. Check the wallet and try again.');
   }
-  zip.writeZip(targetZip);
+  // Only the person who exported it may read it; writeZip makes a file that every user can change.
+  await fs.rm(targetZip, { force: true });
+  await fs.writeFile(targetZip, zip.toBuffer(), { mode: 0o600 });
 }
 
 // eslint-disable-next-line no-control-regex

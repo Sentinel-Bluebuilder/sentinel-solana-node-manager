@@ -2,6 +2,7 @@ import { app } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import winston from 'winston';
+import { redactPhrases, redactUrlKeys } from './redact-phrase';
 
 /**
  * File-based logger.
@@ -32,8 +33,10 @@ const SECRET_KEY_RE = /(mnemonic|password|privateKey|private[_\-]?key|passphrase
 // RPC URLs carry provider API keys in the query string; log the host only.
 const URL_QUERY_RE = /(https?:\/\/[^\s?'"]+)\?[^\s'"]*/gi;
 function redactString(s: string): string {
-  return s.replace(URL_QUERY_RE, '$1?<redacted>');
+  return redactPhrases(redactUrlKeys(s.replace(URL_QUERY_RE, '$1?<redacted>')));
 }
+/** The log's scrub for free text (RPC keys in URLs, recovery phrases, key numbers), for files that leave the computer. */
+export const redactText = redactString;
 function redactDeep(value: unknown, depth = 0): unknown {
   if (typeof value === 'string') return redactString(value);
   if (depth > 6 || !value || typeof value !== 'object') return value;
@@ -50,6 +53,7 @@ const redactFormat = winston.format((info) => {
     if (k === 'level' || k === 'timestamp' || k === 'stack') continue;
     (info as Record<string, unknown>)[k] = redactDeep((info as Record<string, unknown>)[k]);
   }
+  if (typeof info.stack === 'string') info.stack = redactString(info.stack);
   return info;
 });
 

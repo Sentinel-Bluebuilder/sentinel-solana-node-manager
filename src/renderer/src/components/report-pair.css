@@ -1,0 +1,82 @@
+/* ─── One frame for a node's Overview, Earnings and Usage ───
+   Every chart card and the box beside it have this one size, on every tab, view and range.
+   A tab must not set a size of its own; tests/renderer/report-pair.test.tsx holds them to it. */
+.report-pair {
+  --report-card-size: 380px;
+  /* The line of the hours, and the hours themselves while they are open (hours-strip.css). */
+  --report-hours-size: 37px;
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.report-pair:has(.er-hours[data-open='true']) { --report-hours-size: 83px; }
+.report-pair > * { block-size: var(--report-card-size); min-block-size: 0; min-inline-size: 0; }
+.report-pair > .us-facts-strip { grid-column: 1 / -1; block-size: auto; }
+.report-pair .er-card { min-block-size: 0; }
+.report-pair .er-card-h { flex: none; flex-wrap: nowrap; min-block-size: 47px; padding: 8px 14px; gap: 6px 10px; }
+.report-pair .er-card-h > .card-title { min-inline-size: 0; }
+.report-pair .er-card-h > :is(.nd-hosting, .us-chart-select) { margin-inline-start: auto; }
+.report-pair .er-card-h .nd-hosting button,
+.workspace-chart-toolbar .nd-hosting button { min-block-size: 24px; padding: 2px 7px; font-size: 11px; }
+.report-pair .us-chart-select { block-size: 30px; min-block-size: 30px; padding-block: 0; line-height: 28px; }
+.report-pair .er-card-b { flex: 1; min-inline-size: 0; min-block-size: 0; gap: 8px; padding: 10px 14px 12px; overflow-y: auto; }
+
+/* The plot takes what is left, so the legend, caption and hours stand in the same place on every card. */
+.report-pair .er-chart { flex: 1; min-block-size: 0; gap: 8px; }
+.report-pair .er-chart > [role='img'] { flex: 1 1 0; min-block-size: 80px; }
+.report-pair .er-chart-caption { flex: none; margin-block-start: -10px; }
+.report-pair :is(.er-chart-empty, .er-chart-loading, .peer-history-frame, .peer-history-empty) { flex: 1; min-block-size: 80px; }
+.er-chart-loading { display: grid; place-content: center; }
+/* A chart with no hours to show keeps their place empty. */
+.report-pair > .er-card:has(.er-chart):not(:has(> .er-hours)) > .er-card-b { padding-block-end: calc(var(--report-hours-size) + 12px); overflow: hidden; }
+/* A note under such a chart stands in that place, so it takes nothing from the plot. */
+.report-pair .er-card-b > .er-chart + :is(.sy-caption, .us-trend-note) { flex: none; block-size: 20px; margin-block: 0 -28px; overflow: hidden; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+
+.report-pair > .report-overview-side { display: flex; flex-direction: column; }
+.report-pair > .report-overview-side > :first-child { flex: 1; min-block-size: 0; }
+.report-pair > .us-node-breakdowns { display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 14px; }
+
+.us-facts-strip { padding: 12px 14px; }
+.us-facts-strip .us-facts-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.us-facts-strip .us-facts-row > div + div { border-inline-start: 1px solid var(--border); }
+
+@container (width < 900px) {
+  .report-pair { grid-template-columns: minmax(0, 1fr); }
+  .us-facts-strip .us-facts-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .us-facts-strip .us-facts-row > div:nth-child(3n + 1) { border-inline-start: 0; }
+}
+
+.node-monitor-chart:has(> .card-body) { display: flex; flex-direction: column; block-size: 380px; }
+.node-monitor-chart > .card-body { display: flex; flex: 1; flex-direction: column; min-block-size: 0; }
+.node-monitor-chart .peer-history-frame { flex: 1; min-block-size: 0; }
+
+/* ─── The rows above the cards: same height and same places on Earnings and Usage ─── */
+.er-page.er-node-report:is(.er-earnings-page, .us-page) { gap: 12px; }
+.er-node-report .er-page-heading { gap: 8px; }
+.er-node-report .page-header:has(> div > h2) { min-block-size: 48px; }
+.er-node-report .page-header:has(> div > h2) > :first-child { flex: 0 0 150px; min-inline-size: 0; }
+.er-node-report .page-header:has(> div > h2) > :last-child { flex: 1; margin-inline-start: 0; justify-content: flex-start; }
+.er-node-report .page-header:has(> div > h2) .btn { block-size: 32px; min-block-size: 32px; }
+/* The button only one of the two pages has stands at the far end, so it moves nothing else. */
+.er-earnings-page.er-node-report .page-header:has(> div > h2) > :last-child > :last-child,
+.er-node-report .page-header:has(> div > h2) .us-filter-toggle { order: 1; margin-inline-start: auto; }
+.er-node-report :is(.er-page-heading > .report-nav, .us-report-toolbar) { box-sizing: border-box; block-size: 48px; min-block-size: 48px; }
+.er-node-report .us-report-toolbar > .report-nav { block-size: 100%; }
+.er-node-report > .er-strip { min-block-size: 74px; }
+.er-node-report.er-node-report > .er-strip .er-label { min-block-size: 0; padding-block: 15px 4px; line-height: 14px; }
+.er-node-report.er-node-report > .er-strip .er-figure { padding-block-end: 13px; line-height: 26px; }
+/* The last button has one width on both pages, so a narrow window or a long language breaks the row the same way on both. */
+.er-node-report .page-header:has(> div > h2) { flex-wrap: nowrap; }
+.er-node-report .page-header:has(> div > h2) > :last-child { min-inline-size: 0; }
+.er-earnings-page.er-node-report .page-header:has(> div > h2) > :last-child > :last-child,
+.er-node-report .page-header:has(> div > h2) .us-filter-toggle { justify-content: center; min-inline-size: 104px; }
+@container (width < 1100px) {
+  /* Names take one line or two by language and tab: both lines are always there. */
+  .er-node-report.er-node-report > .er-strip .er-label { box-sizing: content-box; min-block-size: 28px; align-content: end; padding-block-start: 8px; }
+  .er-node-report.er-node-report > .er-strip .er-figure { padding-block-end: 10px; }
+}
+@container (width < 900px) {
+  .er-node-report .page-header:has(> div > h2) > :first-child { flex-basis: 112px; }
+  .er-node-report .page-header:has(> div > h2) .page-title { font-size: 18px; }
+}

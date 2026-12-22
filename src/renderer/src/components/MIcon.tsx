@@ -26,6 +26,11 @@ export interface MIconProps {
   'aria-hidden'?: boolean;
 }
 
+/** Icons that point along the reading direction; styles/rtl.css mirrors them in Arabic and Persian. */
+const DIRECTIONAL = new Set([
+  'arrow_back', 'arrow_forward', 'chevron_left', 'chevron_right', 'keyboard_return', 'logout', 'north_east', 'open_in_new', 'south_west',
+]);
+
 export function MIcon({
   name,
   size = 20,
@@ -47,6 +52,7 @@ export function MIcon({
   return (
     <span
       className={`material-symbols-${variant} select-none inline-block leading-none ${className}`}
+      data-directional={DIRECTIONAL.has(name) || undefined}
       aria-hidden={ariaHidden}
       title={title}
       style={{

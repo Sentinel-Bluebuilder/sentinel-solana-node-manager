@@ -39,9 +39,17 @@ interface StoreShape {
   /** Base64-encoded safeStorage blobs keyed by node id. Nullable by design. */
   nodeBackups: Record<string, string | undefined>;
   /** Voucher channels opened by "Test node", swept back by sweepTestChannels(). */
-  testChannels?: Array<{ channel: string; node: string; openedAt: string; closeMaturesAt?: string }>;
+  testChannels?: Array<{ channel: string; node: string; openedAt: string; closeMaturesAt?: string; wallet?: string }>;
   /** True when a sweep closed channels but withdraw_user_balance failed; the next sweep retries it. */
   testChannelRefundPending?: boolean;
+  /** Whose balance that refund is in. */
+  testChannelRefundWallet?: string;
+  /** Wallet → channel → expected test credit in base units. Null is an unverified legacy credit. */
+  testChannelRefunds?: Record<string, Record<string, number | null>>;
+  /** Node id → the wallet it belongs to, kept after the node is gone (wallet-scope.ts). */
+  nodeWallets?: Record<string, string>;
+  /** Ownership backed by a deployment, a derived key or a verified funding transaction. */
+  verifiedNodeWallets?: Record<string, string>;
   /**
    * Node id → key owner for nodes whose record has been dropped. A node's directory
    * on its host outlives the record whenever removal's host cleanup could not run,
@@ -53,7 +61,7 @@ interface StoreShape {
    * On-chain node addresses the operator follows read-only: nodes this app did not
    * deploy (no key, no host), so it can show their chain state but not manage them.
    */
-  watchedNodes?: Array<{ address: string; label?: string; addedAt: string }>;
+  watchedNodes?: Array<{ address: string; label?: string; addedAt: string; wallet?: string }>;
   /**
    * Containers of removed LOCAL nodes that could not be deleted because Docker was down
    * (fix G). They cannot run while Docker is down; the poller deletes them once it is up.
@@ -61,12 +69,23 @@ interface StoreShape {
   staleLocalContainers?: Array<{ nodeId: string; runtimeId?: string; at: string }>;
   /** NM032: server logins the user chose to remember, `host:port` → safeStorage blob (ssh-vault.ts). */
   sshVault?: Record<string, string>;
+  /** What "Find my nodes" already read of the wallet's history; a transaction never changes (recovery.ts). */
+  fundingScan?: FundingScan;
+  /** Wallet address → first node key number never paid to (node-keys.ts). Only ever goes up. */
+  nodeKeyNext?: Record<string, number>;
   /** NM032: nodes this wallet funded that the list does not hold (recovery.ts), shown view-only. */
   discoveredNodes?: DiscoveredNode[];
 }
 
 /** A node found from the wallet's own funding transactions, not (yet) managed by this app. */
 export type DiscoveredNode = DiscoveredNodeView;
+
+export interface FundingScan {
+  wallet: string;
+  txs: number;
+  /** Newest first. Without `operator` the transaction could not be read and is asked for again. */
+  fundings: Array<{ signature: string; at: number; operator?: string; moniker?: string }>;
+}
 
 const DEFAULT_STORE: StoreShape = {
   wallet: null,
@@ -152,6 +171,22 @@ async function loadStoreFile(file: string): Promise<StoreShape> {
   const parsed = JSON.parse(raw) as Partial<StoreShape> | null;
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a store object');
   if (parsed.nodes !== undefined && !Array.isArray(parsed.nodes)) throw new Error('nodes is not a list');
+  // A field of the wrong shape (a hand edit, an older or newer app, a half-done change) used to load as a good file and
+  // then break every screen that reads it; it takes the damaged-file path instead (kept aside, backup restored).
+  if (parsed.nodes?.some((n) => !n || typeof n !== 'object' || typeof (n as { id?: unknown }).id !== 'string')) {
+    throw new Error('a node record is not a node');
+  }
+  const LISTS = ['events', 'testChannels', 'watchedNodes', 'staleLocalContainers', 'discoveredNodes'] as const;
+  const MAPS = ['logs', 'nodeBackups', 'testChannelRefunds', 'nodeWallets', 'verifiedNodeWallets', 'retiredNodeOwners', 'sshVault', 'nodeKeyNext'] as const;
+  const fields = parsed as Record<string, unknown>;
+  for (const key of LISTS) {
+    if (fields[key] != null && !Array.isArray(fields[key])) throw new Error(`${key} is not a list`);
+  }
+  for (const key of MAPS) {
+    const value = fields[key];
+    if (value != null && (typeof value !== 'object' || Array.isArray(value))) throw new Error(`${key} is not a map`);
+  }
+  if (parsed.wallet != null && (typeof parsed.wallet !== 'object' || Array.isArray(parsed.wallet))) throw new Error('wallet is not a wallet');
   return {
     wallet: parsed.wallet ?? null,
     nodes: parsed.nodes ?? [],
@@ -160,11 +195,17 @@ async function loadStoreFile(file: string): Promise<StoreShape> {
     nodeBackups: parsed.nodeBackups ?? {},
     testChannels: parsed.testChannels ?? [],
     testChannelRefundPending: parsed.testChannelRefundPending ?? false,
+    testChannelRefundWallet: parsed.testChannelRefundWallet,
+    testChannelRefunds: parsed.testChannelRefunds ?? {},
+    nodeWallets: parsed.nodeWallets ?? {},
+    verifiedNodeWallets: parsed.verifiedNodeWallets ?? {},
     retiredNodeOwners: parsed.retiredNodeOwners ?? {},
     watchedNodes: parsed.watchedNodes ?? [],
     staleLocalContainers: parsed.staleLocalContainers ?? [],
     sshVault: parsed.sshVault ?? {},
     discoveredNodes: parsed.discoveredNodes ?? [],
+    fundingScan: parsed.fundingScan,
+    nodeKeyNext: parsed.nodeKeyNext ?? {},
   };
 }
 
@@ -189,8 +230,11 @@ export function backupSignature(s: StoreShape): string {
   return JSON.stringify([
     s.wallet?.address ?? null,
     s.nodes.map((n) => [n.id, n.operatorAddress, n.nodePda, n.gigabytePriceDVPN, n.hourlyPriceDVPN, n.serviceType, n.removalStage ?? null]),
-    Object.keys(s.nodeBackups ?? {}).sort(),
-    Object.keys(s.sshVault ?? {}).sort(),
+    // With their content: under a new app password the old backup must not keep them without it.
+    Object.entries(s.nodeBackups ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    Object.entries(s.sshVault ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    s.nodeKeyNext ?? {},
+    Object.entries(s.verifiedNodeWallets ?? {}).sort(([a], [b]) => a.localeCompare(b)),
   ]);
 }
 
@@ -200,9 +244,20 @@ export function backupSignature(s: StoreShape): string {
 let writeSeq = 0;
 let writeChain: Promise<void> = Promise.resolve();
 
+// Saves that arrive while one is waiting to start share it: it writes the newest state when it
+// starts, which includes every change made before it. A 1,000-node batch adds thousands of events
+// (each a save of a file of a few MB); one disk write per queued burst instead of one per change.
+// Every caller still gets a promise that settles after a write containing its change.
+let queuedWrite: Promise<void> | null = null;
+
 export function writeStore(next: StoreShape): Promise<void> {
   cached = next;
-  const run = writeChain.then(() => persist(next));
+  if (queuedWrite) return queuedWrite;
+  const run = writeChain.then(() => {
+    queuedWrite = null; // from here on, a new change needs a new write
+    return persist(cached ?? next);
+  });
+  queuedWrite = run;
   // Keep the chain alive after a failed write; the caller still gets the error from `run`.
   writeChain = run.catch((err: unknown) => {
     storeProblem('store.json write failed', err);

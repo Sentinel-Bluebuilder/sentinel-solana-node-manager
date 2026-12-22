@@ -1,5 +1,8 @@
-import type { NodeDeployTarget, NodeStatus, RemovalStage, SSHCredentials } from '../../shared/types';
+import { keyFileMessage } from './ssh-failure';
+import { httpRpcHostAllowed } from '../../shared/rpc-url';
+import type { NodeDeployTarget, RemovalStage, SSHCredentials } from '../../shared/types';
 import type { ParsedArgs } from './cli-args';
+import { isWalletAddress } from './keys';
 
 /**
  * Payload validation shared by the IPC handlers and the CLI registry, so both
@@ -51,7 +54,7 @@ export function validateSSHCredentials(raw: unknown): SSHCredentials {
 /** events.list limit: 1..1000, floored; undefined → default. */
 export function clampEventLimit(limit: unknown): number | undefined {
   if (typeof limit !== 'number' || !Number.isFinite(limit) || limit <= 0) return undefined;
-  return Math.min(Math.floor(limit), 1000);
+  return Math.min(Math.floor(limit), 5000); // = MAX_EVENTS (events.ts), the whole kept log
 }
 
 /** Node id from positional `idx` (or `--flag` when given / idx < 0), UUID-validated. */
@@ -181,6 +184,66 @@ export function keyedExclusive(): {
   };
 }
 
+/**
+ * At most `max` jobs run at once; the rest wait in order. Built for 1,000 nodes: a status pass or a
+ * window that asks for every node's status must not open 1,000 SSH sessions together.
+ */
+export function limitConcurrency(max: number): <T>(job: () => Promise<T>) => Promise<T> {
+  const limit = Math.max(1, Math.floor(max));
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  // A finished job hands its slot straight to the next waiter (active stays the same), so a new
+  // caller arriving in between can never squeeze in and push the count past the limit.
+  const release = () => {
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
+  };
+  return async <T>(job: () => Promise<T>): Promise<T> => {
+    if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+    else active++;
+    try {
+      return await job();
+    } finally {
+      release();
+    }
+  };
+}
+
+/** limitConcurrency per key: at most `max` jobs at once for each key (each server, say). */
+export function keyedLimit(max: number): <T>(key: string, job: () => Promise<T>) => Promise<T> {
+  const limiters = new Map<string, { run: ReturnType<typeof limitConcurrency>; users: number }>();
+  return async <T>(key: string, job: () => Promise<T>): Promise<T> => {
+    let entry = limiters.get(key);
+    if (!entry) {
+      entry = { run: limitConcurrency(max), users: 0 };
+      limiters.set(key, entry);
+    }
+    entry.users++;
+    try {
+      return await entry.run(job);
+    } finally {
+      entry.users--;
+      if (entry.users === 0) limiters.delete(key);
+    }
+  };
+}
+
+/**
+ * Callers asking for the same key while a job for it runs share that job's result instead of
+ * starting another (1,000 rows asking for status on one screen, plus the poller, = one check each).
+ */
+export function keyedShare(): <T>(key: string, job: () => Promise<T>) => Promise<T> {
+  const inFlight = new Map<string, Promise<unknown>>();
+  return <T>(key: string, job: () => Promise<T>): Promise<T> => {
+    const cur = inFlight.get(key) as Promise<T> | undefined;
+    if (cur) return cur;
+    const run = job().finally(() => inFlight.delete(key));
+    inFlight.set(key, run);
+    return run;
+  };
+}
+
 export function nodeBusyMessage(what: string): string {
   return `${what} is still running on this node (it can take up to 6 minutes). Try again when it finishes.`;
 }
@@ -202,16 +265,7 @@ function keyedSerialImpl(): <T>(key: string, job: () => Promise<T>) => Promise<T
   };
 }
 
-/**
- * The status a node may hold while it is being removed (FLX2, Q0328): never 'online'. Before
- * the stop stage has run the container may still be up, so 'loading'; from delist on the
- * container is gone, so 'offline'. Returns the requested status when no removal runs.
- */
-export function statusWhileRemoving(stage: RemovalStage | undefined, want: NodeStatus): NodeStatus {
-  if (!stage) return want;
-  if (stage === 'redeem' || stage === 'stop') return want === 'online' ? 'loading' : want;
-  return 'offline';
-}
+export { statusWhileRemoving } from '../../shared/node-health';
 
 export function chainCtlPlace(o: {
   target: 'local' | 'remote';
@@ -261,7 +315,12 @@ export function chainHelperCandidates(o: {
 /** True for the structured "Docker is not there / not running" error from docker.getClient(). */
 export function isDockerUnavailable(err: unknown): boolean {
   const reason = (err as { reason?: string } | null)?.reason;
-  return reason === 'desktop-not-running' || reason === 'desktop-not-installed' || reason === 'engine-not-running';
+  return (
+    reason === 'desktop-not-running' ||
+    reason === 'desktop-not-installed' ||
+    reason === 'engine-not-running' ||
+    reason === 'windows-containers'
+  );
 }
 
 /** Message when neither this computer's Docker nor any connected server can run chain commands. */
@@ -293,26 +352,11 @@ export function shouldRetryHostCleanup(input: {
 }): boolean {
   if (input.force) return true;
   if (input.lastAttemptAt === undefined) return true; // never tried
-  return input.now - input.lastAttemptAt >= input.retryMs;
+  // A last attempt in the future: the clock was set back, and waiting for it to catch up could take days.
+  return input.now < input.lastAttemptAt || input.now - input.lastAttemptAt >= input.retryMs;
 }
 
-/**
- * May a plain http:// RPC URL use this host? Loopback, and the private IPv4 ranges
- * (10/8, 172.16/12, 192.168/16) where a team runs its own RPC gateway inside a VPC.
- * A public host never: plaintext over the open network leaks signed TXs and queries.
- * Hostnames other than localhost are refused (they could resolve anywhere).
- * Regression (2026-11-08): the fleet's RPC gate on 10.128.0.26 was refused, so the app
- * could only reach Helius with a raw key in its settings.
- */
-export function httpRpcHostAllowed(hostname: string): boolean {
-  const h = hostname.toLowerCase();
-  if (h === 'localhost' || h === '::1' || h === '[::1]') return true;
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
-  if (!m) return false;
-  const [a, b, c, d] = m.slice(1).map(Number);
-  if ([a, b, c, d].some((x) => x > 255)) return false;
-  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
-}
+export { httpRpcHostAllowed } from '../../shared/rpc-url';
 
 /**
  * The useful part of a failed `docker build --progress=plain` log: the failing step's own output
@@ -353,6 +397,22 @@ export function rpcIsLocalOnly(url: string): boolean {
  * refuses a node whose address is not public ("address is not public: 10.128.0.26"), so a
  * local deploy must publish the machine's public IP, not its LAN IP.
  */
+/**
+ * Why `host` cannot be a node's public address, or undefined when it can. It is written into TOML and
+ * into the on-chain URI, so only host names and IP addresses pass; clients refuse private addresses.
+ */
+export function publicHostProblem(host: string): string | undefined {
+  if (!/^[A-Za-z0-9.-]{1,253}$|^[0-9a-fA-F:]{2,39}$/.test(host)) return `"${host}" is not a host name or IP address.`;
+  if (/^[\d.]+$/.test(host) && !isPublicIPv4(host)) return `${host} is not a public address, so clients would refuse the node.`;
+  if (/^localhost$/i.test(host)) return 'localhost is not a public address, so clients would refuse the node.';
+  return undefined;
+}
+
+/** The URI a node publishes for `host`. */
+export function nodeUri(host: string, port: number): string {
+  return `https://${host.includes(':') ? `[${host}]` : host}:${port}`;
+}
+
 export function isPublicIPv4(ip: string): boolean {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip.trim());
   if (!m) return false;
@@ -400,26 +460,27 @@ export function localSudoMissingError(user: string): string {
 }
 
 /**
- * "The server is gone": may the app drop a node whose removal is parked on host cleanup?
- * Only once nothing is left on chain or on the key: the removal reached 'sweep', the
- * cleanup that failed is the host one, and the node key reads empty. The firewall rules
- * and node directory stay on that server; the user has said it no longer exists.
- * Returns the reason it may not, or null.
+ * "The server is gone": what the app does with a node being removed.
+ *   finish     only the server cleanup is left and the node key is empty: drop the record now
+ *   continue   chain steps or funds are outstanding: go on with them, without the server
+ *   { refuse } the reason it cannot
+ * The firewall rules and node directory stay on that server; the user has said it no longer exists.
  *
+ * Regression (2026-12-14): this refused every stage before 'sweep', and the 'stop' stage needed the
+ * server, so a node on a terminated VPS could never be closed and its bond stayed locked.
  * Regression (G11, FS36 2026-11-08): the server was deleted after nodes.remove; the bond
  * came back and the key was swept, but the record stayed "Reconnect to finish" forever,
  * because Reconnect needs the server.
  */
-export function forgetServerBlocker(input: {
+export function forgetServerStep(input: {
+  target: 'local' | 'remote';
   removalStage?: RemovalStage;
   pendingHostCleanup: boolean;
   keyEmpty: boolean;
-}): string | null {
-  if (!input.removalStage) return 'This node is not being removed. Remove it first; the server is only needed at the very end.';
-  if (input.removalStage !== 'sweep') return `The removal is at "${input.removalStage}", not at the server-cleanup step. Let it finish the on-chain steps first.`;
-  if (!input.pendingHostCleanup) return 'The server cleanup has not failed. Let the removal finish.';
-  if (!input.keyEmpty) return 'The node key still holds funds. The app will not drop it until they are back in your wallet.';
-  return null;
+}): 'finish' | 'continue' | { refuse: string } {
+  if (input.target !== 'remote') return { refuse: 'This node runs on this computer, not on a server.' };
+  if (!input.removalStage) return { refuse: 'This node is not being removed. Remove it first.' };
+  return input.removalStage === 'sweep' && input.pendingHostCleanup && input.keyEmpty ? 'finish' : 'continue';
 }
 
 /** Why nodes.withdrawBond cannot run for a node at `stage` (null: it can). */
@@ -427,7 +488,7 @@ export function withdrawBondBlocker(stage: RemovalStage | undefined, pendingHost
   if (stage === 'unbonding' || stage === 'withdraw-bond') return null;
   if (stage === 'sweep' || stage === 'done') {
     return pendingHostCleanup
-      ? 'The bond is already back in your wallet and the node key is swept. Only the server cleanup is left: Reconnect, or "Server is gone" if it no longer exists.'
+      ? 'The bond and remaining funds are back in your wallet. Reconnect to finish cleanup. Use Skip server cleanup only if the server has been permanently taken out of service.'
       : 'The bond is already back in your wallet. The removal is finishing.';
   }
   return 'This node is not unbonding yet.';
@@ -448,6 +509,43 @@ export function failedDeployVerdict(account: 'exists' | 'missing' | 'unknown'): 
   if (account === 'exists') return 'opened';
   if (account === 'missing') return 'funded';
   return 'keep';
+}
+
+export interface FundedRecoverySteps {
+  /** Sends what the node key holds back to the wallet; throws when the transfer fails. */
+  sweep(): Promise<void>;
+  keyEmpty(): Promise<boolean>;
+  /** The node is on chain after all: starts the normal removal (which returns the bond) and says true. */
+  removeIfOpened(): Promise<boolean>;
+  nodeState(): Promise<'exists' | 'missing' | 'unknown'>;
+  /** Removes the node's container and folder. */
+  removeHome(): Promise<void>;
+}
+
+/**
+ * Recovery of a deploy that stopped after its node key was funded and before open_node was confirmed. The key is
+ * swept FIRST: an empty key cannot open a node any more, so only then is "not on chain" final. Deleting the folder
+ * first lost the config of a node whose open_node landed during the recovery (cancel in the live CLI lane,
+ * 2026-12-21): its bond sat in a node that crash-looped and could not be removed. 'forget' means the caller may drop
+ * the record; 'removal' means the normal removal took over; a throw keeps the record, key and folder.
+ */
+export async function recoverFundedDeploy(s: FundedRecoverySteps): Promise<'forget' | 'removal'> {
+  try {
+    await s.sweep();
+  } catch (err) {
+    if (await s.removeIfOpened()) return 'removal';
+    throw err;
+  }
+  if (!(await s.keyEmpty())) {
+    if (await s.removeIfOpened()) return 'removal';
+    throw new Error('the node key still holds funds after the sweep; the record, key and folder are kept');
+  }
+  if (await s.removeIfOpened()) return 'removal';
+  if ((await s.nodeState()) !== 'missing') {
+    throw new Error('could not read the chain to make sure the node was not opened; the record, key and folder are kept, remove the node later');
+  }
+  await s.removeHome();
+  return 'forget';
 }
 
 /**
@@ -477,14 +575,39 @@ export function firstRemovalStage(n: { registeredOnChain?: boolean; runtimeId?: 
 /**
  * An SSH connect error that means nothing answers at that address (not a credentials or
  * host-key problem) becomes an error that says so and names the likely cause: a server whose
- * IP address changed, which a node record cannot follow yet. Anything else is passed through.
+ * IP address changed, which a node record cannot follow yet. `newServer`: a login being tried before any
+ * node exists there. Anything else is passed through.
  */
-export function sshConnectError(host: string, port: number, err: Error): Error {
+export function sshConnectError(host: string, port: number, err: Error, newServer = false): Error {
+  const key = keyFileMessage(err.message);
+  if (key) return new Error(key);
+  // ssh2's own words reached some screens as they were (round 3, R2).
+  if (/All configured authentication methods failed/i.test(err.message)) {
+    return new Error(`${host}:${port} did not accept this login. Check the username and the password or key, and try again.`);
+  }
+  if (/Host denied/i.test(err.message)) {
+    if (newServer) {
+      return new Error(
+        `${host}:${port} shows a different host key than before. That is normal after a reinstall, but it can also mean that ` +
+          `someone intercepts the connection. Trust the new key only if you know why it changed.`,
+      );
+    }
+    // A known server's message reaches the node page, which has no trust button: it says where one is (round 3, W3).
+    return new Error(
+      `${host}:${port} shows a different host key than before. That is normal after a reinstall, but it can also mean that ` +
+        `someone intercepts the connection. Trust the new key only if you know why it changed. To trust it, use Reconnect servers in My Nodes.`,
+    );
+  }
   if (!/ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|Timed out while waiting for handshake/i.test(err.message)) return err;
+  if (newServer) {
+    return new Error(
+      `${host}:${port} does not answer over SSH (${err.message}). Check the address, that the server is running, ` +
+        `and that its firewall lets this computer in on port ${port}.`,
+    );
+  }
   return new Error(
     `${host}:${port} does not answer over SSH (${err.message}). Check that the server is running. ` +
-      `If its IP address changed, this node still points at the old address and the app cannot follow it yet: ` +
-      `see README "Server IP address changed".`,
+      `If its IP address changed, use Reconnect servers with the new address: the node follows it.`,
   );
 }
 
@@ -639,4 +762,37 @@ export function shouldLogRepeat(prev: { message: string; at: number } | undefine
 export function isOlderPrebuiltTag(tag: string | undefined, current: string): boolean {
   const prefix = 'node-manager/dvpnd:prebuilt-';
   return !!tag && tag !== current && tag.startsWith(prefix) && current.startsWith(prefix);
+}
+
+// ─── Withdrawals ───
+
+const BASE58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+/** A Solana address: base58 text that decodes to exactly 32 bytes. */
+export function isSolanaAddress(text: string): boolean {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(text)) return false;
+  let value = 0n;
+  for (const ch of text) value = value * 58n + BigInt(BASE58.indexOf(ch));
+  let bytes = 0;
+  for (; value > 0n; value >>= 8n) bytes += 1;
+  // Each leading '1' is one leading zero byte.
+  for (const ch of text) {
+    if (ch !== '1') break;
+    bytes += 1;
+  }
+  return bytes === 32;
+}
+
+/**
+ * Why a withdrawal cannot start, or undefined when it can. Asked before anything is sent: the first
+ * transaction of a withdrawal moves the node's revenue to its key, so a request that is refused
+ * after that has already moved money.
+ */
+export function withdrawRefusal(destination: string, amountDVPN: number | undefined): string | undefined {
+  if (!isSolanaAddress(destination)) return 'The destination is not a valid Solana address.';
+  // The address of a program or a token account: valid text, but the send after the first
+  // transaction cannot pay it (Windows, 2026-12-13: revenue moved to the node key, then an empty error).
+  if (!isWalletAddress(destination)) return 'The destination is not a wallet. Use the address of a wallet, not of a program or a token account.';
+  if (amountDVPN !== undefined && !(amountDVPN > 0)) return 'The amount must be more than zero.';
+  return undefined;
 }

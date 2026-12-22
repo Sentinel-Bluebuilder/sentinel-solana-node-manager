@@ -18,4 +18,10 @@ describe('cleanIpcError', () => {
     expect(cleanIpcError(orig)).toBe(orig);
     expect(cleanIpcError('text')).toBe('text');
   });
+
+  it('explains unsupported sample actions while preserving live IPC diagnostics', () => {
+    const error = new Error("Error invoking remote method 'nodes:stop': Error: No handler registered for 'nodes:stop'");
+    expect((cleanIpcError(error, true) as Error).message).toBe('This action is unavailable in simulation.');
+    expect((cleanIpcError(error) as Error).message).toContain('updated while it was running');
+  });
 });

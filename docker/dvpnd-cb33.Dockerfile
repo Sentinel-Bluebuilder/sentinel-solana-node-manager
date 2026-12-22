@@ -39,8 +39,11 @@ RUN apk add --no-cache \
     unbound-dev \
     unzip
 
+# A tag can be moved to other code; the commit it stood for is checked after the clone.
 ARG HNSD_VERSION=v2.0.0
+ARG HNSD_COMMIT=a5c7c287e848f46d3e97f16b698e2027c8dc96c3
 RUN git clone --branch="${HNSD_VERSION}" --depth=1 https://github.com/handshake-org/hnsd.git && \
+    [ "$(git -C hnsd rev-parse HEAD)" = "${HNSD_COMMIT}" ] && \
     cd ./hnsd && \
     ./autogen.sh && \
     ./configure && \
@@ -109,9 +112,11 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     rm -rf /tmp/amneziawg-go
 
 ARG WIREGUARD_GO_VERSION=0.0.20250522
+ARG WIREGUARD_GO_COMMIT=f333402bd9cbe0f3eeb02507bd14e23d7d639280
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     git clone --branch="${WIREGUARD_GO_VERSION}" --depth=1 https://github.com/WireGuard/wireguard-go.git /tmp/wireguard-go && \
+    [ "$(git -C /tmp/wireguard-go rev-parse HEAD)" = "${WIREGUARD_GO_COMMIT}" ] && \
     cd /tmp/wireguard-go && \
     go build -o /usr/local/bin/wireguard-go . && \
     rm -rf /tmp/wireguard-go

@@ -1,0 +1,301 @@
+/* ─── First-run welcome ───
+   Component-only styles (`ob-` prefix). All four steps stand in a list at the side and can be
+   opened in any order; the step shown has its own drawing. One accent, weights up to 500,
+   nothing under 11 px. */
+
+.ob-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}
+
+.ob-panel {
+  display: grid;
+  grid-template-columns: 236px minmax(0, 1fr);
+  width: min(1060px, 100%);
+  /* One size for every step: the window never grows or shrinks as you go. */
+  height: min(690px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  background: var(--bg-card-solid);
+  border: 1px solid var(--border-hover);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+/* ─── The list of steps ─── */
+.ob-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+  padding: 22px 12px 16px;
+  overflow-y: auto;
+  background: var(--bg-input);
+  border-inline-end: 1px solid var(--border);
+}
+.ob-brand {
+  padding: 0 10px 14px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.ob-steps { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.ob-step {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  text-align: start;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background-color 160ms ease, color 160ms ease;
+}
+.ob-step:hover { color: var(--text); background: var(--bg-card-hover); }
+.ob-step[aria-current='step'] {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+}
+.ob-step-n {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
+  /* The digit sits in a box of its own height, so it is centred by its shape and not by the line. */
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--text-dim);
+  border: 1px solid var(--border-hover);
+  border-radius: 50%;
+}
+.ob-step[data-seen] .ob-step-n {
+  color: var(--accent-bright);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+.ob-step[aria-current='step'] .ob-step-n {
+  color: #fff;
+  background: var(--accent-fill);
+  border-color: transparent;
+}
+.ob-step-name { overflow-wrap: anywhere; }
+
+/* ─── The step shown ─── */
+.ob-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.ob-art {
+  position: relative;
+  flex: none;
+  height: 188px;
+  overflow: hidden;
+  border-block-end: 1px solid var(--border);
+  background:
+    radial-gradient(60% 120% at 50% -30%, color-mix(in srgb, var(--accent) 20%, transparent), transparent 70%),
+    var(--bg-input);
+}
+.ob-scene {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+.ob-shield { position: relative; display: block; flex: none; }
+
+/* Glass tiles */
+.ob-tile {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  inline-size: 104px;
+  block-size: 104px;
+  color: var(--text);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--text) 7%, var(--bg-card-solid)), var(--bg-card-solid) 62%);
+  border: 1px solid var(--border-hover);
+  border-radius: 26px;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, #fff 9%, transparent), 0 22px 40px -22px rgba(0, 0, 0, 0.55);
+}
+.ob-tile[data-small] { inline-size: 64px; block-size: 64px; border-radius: 18px; color: var(--text-muted); }
+.ob-tile[data-faint] { opacity: 0.45; scale: 0.84; margin-inline: -4px; }
+.ob-tile[data-lead] {
+  inline-size: 116px;
+  block-size: 116px;
+  color: var(--accent-bright);
+  background: linear-gradient(155deg, color-mix(in srgb, var(--accent) 26%, var(--bg-card-solid)), color-mix(in srgb, var(--accent) 6%, var(--bg-card-solid)) 66%);
+  border-color: color-mix(in srgb, var(--accent-bright) 55%, transparent);
+}
+.ob-fig { font-size: 36px; font-weight: 300; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: lining-nums; }
+.ob-tile small { display: flex; align-items: center; gap: 6px; margin-block-start: 10px; font-size: 11px; font-weight: 500; letter-spacing: 0.06em; color: var(--text-muted); }
+.ob-tile-badge {
+  position: absolute;
+  inset-block-start: -9px;
+  inset-inline-end: -9px;
+  display: grid;
+  place-items: center;
+  inline-size: 30px;
+  block-size: 30px;
+  background: #fff;
+  border: 3px solid var(--bg-input);
+  border-radius: 50%;
+}
+.ob-plus { flex: none; display: grid; place-items: center; color: var(--text-dim); }
+
+/* The wire between two parts, with a light running along it. */
+.ob-wire {
+  position: relative;
+  flex: none;
+  inline-size: 64px;
+  block-size: 1px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--accent-bright) 30%, var(--border-hover));
+}
+.ob-wire::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 22px;
+  background: linear-gradient(90deg, transparent, var(--accent-bright), transparent);
+  translate: -22px 0;
+}
+
+/* Step 1: the sidebar lockup at 2.4 times its size, same proportions. */
+.ob-lockup { display: flex; align-items: center; gap: 28px; direction: ltr; }
+.ob-lockup > div { display: flex; flex-direction: column; gap: 6px; }
+.ob-lockup-name {
+  font-size: 36px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.ob-lockup-product {
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.ob-copy { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 22px 36px 0; }
+.ob-count { display: flex; align-items: center; gap: 12px; margin-block-end: 4px; }
+.ob-count-n {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums lining-nums;
+  color: var(--accent-bright);
+}
+.ob-count-bars { display: flex; gap: 5px; }
+.ob-count-bars i {
+  inline-size: 26px;
+  block-size: 3px;
+  border-radius: 2px;
+  background: var(--border-hover);
+  transition: background-color 200ms ease, inline-size 200ms ease;
+}
+.ob-count-bars i[data-done] { background: color-mix(in srgb, var(--accent) 50%, var(--border-hover)); }
+.ob-count-bars i[data-on] { inline-size: 44px; background: var(--accent-bright); }
+.ob-count-text {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.ob-title { margin: 0; font-size: 26px; font-weight: 300; line-height: 1.2; letter-spacing: -0.01em; color: var(--text); overflow-wrap: anywhere; }
+/* Every step keeps the same places: the text block is three lines high whatever it holds, so the rows under it never move. */
+.ob-body { flex: none; margin: 0; max-width: 68ch; min-block-size: calc(3 * 1.6 * 14.5px); font-size: 14.5px; line-height: 1.6; color: var(--text-muted); }
+/* The facts of a step: three rows, the same height and place on every step. A mark, a name, what it means.
+   Marks stand bare on one column: a logo is never boxed or tinted. */
+.ob-facts { flex: 1 1 auto; display: grid; grid-auto-rows: 1fr; margin: 6px 0 0; border-block-start: 1px solid var(--border); }
+.ob-facts > div {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 28px;
+  align-items: center;
+  border-block-end: 1px solid var(--border);
+}
+.ob-facts > div:last-child { border-block-end: 0; }
+.ob-facts dt {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.ob-fact-icon { display: grid; place-items: center; inline-size: 28px; block-size: 28px; color: var(--accent-bright); }
+.ob-fact-icon img { display: block; max-inline-size: 26px; max-block-size: 24px; }
+.ob-facts dd { margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--text-muted); overflow-wrap: anywhere; }
+
+.ob-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 16px 36px 22px;
+  border-block-start: 1px solid var(--border);
+}
+.ob-actions .ob-spacer { flex: 1 1 auto; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* A step fades in where it stands. Nothing slides. */
+  .ob-scene, .ob-copy { animation: ob-in 260ms ease-out both; }
+  .ob-wire::after { animation: ob-run 2.6s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+  .ob-wire[data-back]::after { animation-direction: reverse; }
+  [dir='rtl'] .ob-wire::after { animation-direction: reverse; }
+  [dir='rtl'] .ob-wire[data-back]::after { animation-direction: normal; }
+}
+@keyframes ob-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ob-run {
+  from { translate: -22px 0; }
+  to { translate: 64px 0; }
+}
+
+.ob-chips { display: grid; grid-template-columns: repeat(3, max-content); gap: 10px 26px; }
+.ob-chip { display: flex; align-items: center; gap: 9px; min-width: 0; font-size: 13.5px; line-height: 1.2; color: var(--text); }
+.ob-chip img { flex: none; display: block; inline-size: 22px; block-size: 22px; padding: 2px; object-fit: contain; background: #fff; border-radius: 50%; }
+.ob-tile small img { display: block; block-size: 13px; inline-size: auto; }
+.ob-tile-badge img { display: block; inline-size: 16px; block-size: 16px; object-fit: contain; }
+
+/* A low window: the picture gives room to the text. */
+@media (max-height: 720px) {
+  .ob-art { height: 148px; }
+  .ob-scene { scale: 0.72; }
+}
+@media (max-width: 900px) {
+  .ob-facts > div { grid-template-columns: 190px minmax(0, 1fr); gap: 18px; }
+}
+
+/* A narrow window: the list goes, the step count still says where you are. */
+@media (max-width: 700px) {
+  .ob-panel { grid-template-columns: minmax(0, 1fr); }
+  .ob-rail { display: none; }
+}

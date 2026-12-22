@@ -33,4 +33,19 @@ describe('writeStore under concurrency', () => {
     const onDisk = JSON.parse(readFileSync(path.join(DIR, 'store.json'), 'utf8')) as { events: Array<{ id: string }> };
     expect(onDisk.events).toEqual([{ id: 'after' }]);
   });
+  it("a save that shares a queued write still resolves only once its change is on disk", async () => {
+    const base = await readStore();
+    const first = writeStore({ ...base, events: [{ id: "w1" } as never] });
+    const pending = Array.from({ length: 10 }, (_, i) => {
+      const id = `q${i}`;
+      return writeStore({ ...base, events: [{ id } as never] }).then(() => {
+        const onDisk = JSON.parse(readFileSync(path.join(DIR, "store.json"), "utf8")) as { events: Array<{ id: string }> };
+        return onDisk.events[0].id;
+      });
+    });
+    await first;
+    const seen = await Promise.all(pending);
+    // Writes coalesce, so each caller sees a state at least as new as its own: here the last one.
+    expect(seen.every((id) => id === "q9")).toBe(true);
+  });
 });

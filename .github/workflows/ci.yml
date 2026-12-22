@@ -6,28 +6,55 @@ on:
   pull_request:
     branches: [main]
 
+# Reads the code only: a pull request's code never gets a token that can write (audit 2026-12-16).
+permissions:
+  contents: read
+
 jobs:
   check:
-    name: typecheck + unit tests
-    runs-on: ubuntu-latest
+    name: typecheck + unit tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Mac and Windows only in the public test copy, where those machines are free.
+        os: ${{ fromJSON(github.event.repository.private && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-15-intel", "windows-latest"]') }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # Pinned to a commit, as in release.yml: a moved tag cannot change what runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 20
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
           cache: npm
 
-      # better-sqlite3 needs build tools; ubuntu-latest has them via
-      # build-essential by default.
-      - run: npm ci
-      - name: Rebuild native modules for system Node
-        run: npm run rebuild:node
+      # The runner's antivirus scans every file the tests write and makes file work ~12x slower than a normal Windows
+      # PC (CI 12-20: the Usage-copy test took 285 s here, 23 s on a Windows laptop). Keep it off the work and temp folders.
+      - name: Antivirus off the test folders (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:TEMP -ErrorAction Stop
+          Add-MpPreference -ExclusionProcess 'node.exe' -ErrorAction Stop
+
+      # Windows: --foreground-scripts runs the install scripts one at a time. Without it npm ci took 3-4.5 min (6 runs);
+      # with it 1m34-2m42 (5 runs, 12-21: 50775743162, 50780800215, 50781000309, 50781362486, 50782946022). The native
+      # builds (better-sqlite3, bigint-buffer, cpu-features, ssh2) take ~70 s in series; run in parallel on a cold
+      # runner they compete for the disk and MSBuild. Keep the flag; it also timestamps each script in the log.
+      # One retry: run 50775743162 (Mac) failed in npm ci when node-gyp timed out fetching SHASUMS256.txt from nodejs.org.
+      - shell: bash
+        run: npm ci ${{ runner.os == 'Windows' && '--foreground-scripts' || '' }} || { sleep 20; npm ci ${{ runner.os == 'Windows' && '--foreground-scripts' || '' }}; }
 
       - name: Typecheck (main + renderer)
         run: npm run typecheck
 
       - name: Unit tests
         run: npm run test:unit
+      # Every window function, CLI command, screen and dialog has a test or a filed reason (memory/TEST-LIST.md
+      # section 1). The other kinds (alerts, matrix, list) are the release gate, not every push.
+      - name: Coverage map (window, CLI, screens, dialogs)
+        run: node scripts/gen-coverage-map.mjs --check=window,cli,screen,dialog
 
       - name: Production build (all bundles)
         run: npm run build

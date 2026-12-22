@@ -6,7 +6,7 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
 }));
 
-const { stripToHost } = await import('../../src/main/services/deploy');
+const { stripToHost, walletCoversDeploys } = await import('../../src/main/services/deploy');
 
 describe('stripToHost', () => {
   it('passes through bare IPv4', () => {
@@ -42,5 +42,26 @@ describe('shellQuote (remote command lines)', () => {
     expect(line).not.toContain('\\!'); // the shell-quote bug: `!` escaped as `\!`
     const out = execFileSync('sh', ['-c', line]).toString();
     expect(out).toBe(script);
+  });
+});
+
+// ─── Parallel deploys: each one counts what the others still have to take ───
+describe('walletCoversDeploys', () => {
+  const sol = 0.06;
+  const dvpn = 1;
+  it('covers this deploy plus the ones still waiting to fund', () => {
+    expect(walletCoversDeploys({ sol: 0.6, dvpn: 10 }, 10, sol, dvpn)).toBe(true);
+    expect(walletCoversDeploys({ sol: 0.59, dvpn: 10 }, 10, sol, dvpn)).toBe(false);
+  });
+  it('takes a wallet with exactly the needed amount, for any number of nodes', () => {
+    const need = 0.05 + 0.01; // 0.060000000000000005
+    for (let n = 1; n <= 100; n++) {
+      const lamports = 60_000_000 * n;
+      expect(walletCoversDeploys({ sol: lamports / 1e9, dvpn: n }, n, need, dvpn), `${n} nodes`).toBe(true);
+      expect(walletCoversDeploys({ sol: (lamports - 1) / 1e9, dvpn: n }, n, need, dvpn), `${n} nodes, 1 lamport short`).toBe(false);
+    }
+  });
+  it('tDVPN for the bonds can run out first', () => {
+    expect(walletCoversDeploys({ sol: 5, dvpn: 3 }, 4, sol, dvpn)).toBe(false);
   });
 });

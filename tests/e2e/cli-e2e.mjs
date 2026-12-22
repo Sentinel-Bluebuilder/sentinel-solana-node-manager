@@ -52,6 +52,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
+import { discoverEndpoint as sharedEndpoint } from '../../scripts/e2e/nm032/nm032-cli.mjs';
 
 // ─── config ───
 
@@ -60,8 +61,8 @@ const argv = process.argv.slice(2);
 // Declared surface. An undeclared flag must never be ignored: `--help` silently
 // started a full chain run (spending devnet funds) because unknown flags were
 // dropped, the same class of bug the app's own CLI was hardened against.
-const BOOL_FLAGS = ['finish', 'keep', 'help', 'no-hns'];
-const VALUE_FLAGS = ['target', 'port', 'protocols', 'rpc-env', 'ssh-host', 'ssh-user', 'ssh-key', 'ssh-port', 'hns-protocols'];
+const BOOL_FLAGS = ['finish', 'keep', 'help', 'no-hns', 'skip-port-check'];
+const VALUE_FLAGS = ['target', 'port', 'protocols', 'rpc-env', 'ssh-host', 'ssh-user', 'ssh-key', 'ssh-port', 'hns-protocols', 'public-host'];
 const USAGE = `Sentinel Node Manager (Solana devnet) — E2E harness
 
 Usage: node tests/e2e/cli-e2e.mjs [options]
@@ -75,6 +76,8 @@ Usage: node tests/e2e/cli-e2e.mjs [options]
   --finish                Only finish pending work (bonds, test channels), deploy nothing.
   --rpc-env <path>        .env holding the app's dedicated RPC url.
   --ssh-host/-user/-key/-port   Remote target credentials.
+  --public-host <ip>      Address the node publishes (a CI runner reaches itself on 127.0.0.1 over SSH).
+  --skip-port-check       Deploy although users cannot reach the ports (a CI runner takes no inbound traffic).
   --help                  Show this and exit without touching the chain.
 `;
 
@@ -323,8 +326,24 @@ class AppCli {
 let cli;
 
 /** Run a command; returns parsed JSON (or text). Throws on ok=false. */
+/** Commands that really worked, for `cli-rest.mjs --phase coverage`: { name: times }. */
+const CALLS_FILE = path.join(path.dirname(STATE_FILE), 'e2e-calls.json');
+async function noteCall(line, text) {
+  if (/"(ok|started|quit)":\s*false/.test(text.slice(0, 200))) return; // ran, but refused
+  let calls = {};
+  try {
+    calls = JSON.parse(await fs.readFile(CALLS_FILE, 'utf8'));
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  const name = line.trim().split(/\s/)[0];
+  calls[name] = (calls[name] ?? 0) + 1;
+  await fs.writeFile(CALLS_FILE, JSON.stringify(calls, null, 2));
+}
+
 async function call(line, timeoutMs) {
   const r = await cli.run(line, timeoutMs);
+  if (r.ok) await noteCall(line, r.text);
   if (!r.ok) throw new Error(r.error || 'command failed');
   if (r.text === '(ok — no value)') return undefined;
   try {
@@ -425,16 +444,10 @@ async function saveState(state) {
 
 // ─── endpoint discovery ───
 
+// One discovery for every test script (nm032-cli.mjs): XDG_CONFIG_HOME and the packaged folder name included, so a CI
+// profile is found (lanes.yml 12-21: a fixed ~/.config path aborted the run before P0).
 async function discoverEndpoint() {
-  if (process.env.SENTINEL_NODE_MANAGER_CLI_ENDPOINT) return process.env.SENTINEL_NODE_MANAGER_CLI_ENDPOINT;
-  const dir =
-    process.platform === 'win32'
-      ? path.join(process.env.APPDATA || os.homedir(), 'sentinel-node-manager-solana')
-      : process.platform === 'darwin'
-        ? path.join(os.homedir(), 'Library', 'Application Support', 'sentinel-node-manager-solana')
-        : path.join(os.homedir(), '.config', 'sentinel-node-manager-solana');
-  const d = JSON.parse(await fs.readFile(path.join(dir, 'cli-endpoint.json'), 'utf8'));
-  return d.endpoint;
+  return sharedEndpoint();
 }
 
 // ─── phases ───
@@ -492,11 +505,32 @@ async function main() {
     assert(q.ok, q.error);
     return h.text.split('\n')[0];
   });
+  // A Windows runner's own Docker runs Windows containers only (lane 14 Windows, 2026-12-21): a remote run is
+  // still complete there, its chain reads go to the connected server (fix A). Lane 15 Windows (run 50870562232) got a
+  // runner with no Docker Desktop at all: same case. Only these named reasons on Windows are accepted.
+  let noLinuxDocker = false;
+  let noDockerReason = '';
   await check('system.report', async () => {
     const r = await call('system.report');
+    const named = ['windows-containers', 'desktop-not-installed', 'desktop-not-running'];
+    if (!r.dockerReachable && named.includes(r.dockerReason) && TARGET === 'remote' && process.platform === 'win32') {
+      if (r.dockerReason === 'windows-containers') assert(/Switch to Linux containers/.test(r.dockerError ?? ''), `no switch advice: ${r.dockerError}`);
+      else assert(/Docker Desktop/.test(r.dockerError ?? ''), `no Docker Desktop advice: ${r.dockerError}`);
+      noLinuxDocker = true;
+      noDockerReason = r.dockerReason;
+      return `${r.osLabel} · no Linux Docker here (${r.dockerReason}): chain reads go to the connected server`;
+    }
     assert(r.dockerReachable, `docker not reachable: ${r.dockerError}`);
     return `${r.osLabel} · Docker ${r.dockerVersion}`;
   });
+  /** No Docker here and no server yet: a plain refusal that names both ways out, never a raw Docker error. */
+  const cleanNoChainHost = (e) => {
+    assert(/Chain-call server/.test(e), `not the plain refusal: ${e.slice(0, 200)}`);
+    if (noDockerReason === 'windows-containers') assert(/Linux containers/.test(e), `no switch advice: ${e.slice(0, 200)}`);
+    else assert(/Docker Desktop/.test(e), `no Docker Desktop advice: ${e.slice(0, 200)}`);
+    assert(!/docker load failed|cannot load linux image|\b(undefined|TypeError)\b/i.test(e), `raw error text: ${e.slice(0, 200)}`);
+    return e.slice(0, 120);
+  };
   await check('settings.set: dedicated RPC first, public devnet as fallback', async () => {
     // HELIUS_RPC_URL in the environment wins over the env file.
     let urls = process.env.HELIUS_RPC_URL ? [process.env.HELIUS_RPC_URL.trim()] : [];
@@ -513,13 +547,15 @@ async function main() {
     assert(s.rpcUrls.length === next.length, 'rpc list not saved');
     return next.map(hostOf).join(' → ');
   });
-  await check('program.status: devnet program, not paused, image identity matches', async () => {
+  const programStatusOk = async () => {
     // First use after a Dockerfile/source change builds the image here (minutes), like a deploy.
     const r = await call('program.status', 45 * 60_000);
     assert(r.params.paused === 0, `paused mask ${r.params.paused}`);
     assert(r.image.network === 'devnet' && r.image.program_id === PROGRAM_ID, JSON.stringify(r.image));
     return `feeBps ${r.params.feeBps} · minNodeBond ${r.params.minNodeBond} · unbonding ${r.params.unbondingSeconds}s · image ${r.image.tag}`;
-  });
+  };
+  if (noLinuxDocker) await check('program.status with no Linux Docker and no server yet: plain refusal', async () => cleanNoChainHost(await callFails('program.status')));
+  else await check('program.status: devnet program, not paused, image identity matches', programStatusOk);
   await check('settings.get (RPC API keys redacted for pipe clients)', async () => {
     const s = await call('settings.get');
     assert(Array.isArray(s.rpcUrls) && 'priorityFeeMicroLamports' in s && s.upstreamDir, 'unexpected settings shape');
@@ -612,9 +648,10 @@ async function main() {
     return r.error;
   });
   await check('wallet.send rejects zero amount', async () => {
-    const r = await call(`wallet.send --to ${wallet.address} --amount 0`);
-    assert(r.ok === false, JSON.stringify(r));
-    return r.error;
+    // Refused before anything is sent: a CLI error, not a send result.
+    const e = await callFails(`wallet.send --to ${wallet.address} --amount 0`);
+    assert(/nothing to send|amount/i.test(e), e);
+    return e;
   });
   await check('deploy.start rejects an unknown protocol', async () => callFails('deploy.start --target local --moniker x --gb 1 --hr 1 --service ipsec --port 20000'));
   await check('deploy.start rejects a port block past 65535', async () => callFails('deploy.start --target local --moniker x --gb 1 --hr 1 --service wireguard --port 65533'));
@@ -649,11 +686,13 @@ async function main() {
     });
   }
   await check('bare value flag is rejected', async () => callFails('wallet.send --to --amount 1'));
-  await check('nodes.sweepTestChannels --dry-run sends nothing', async () => {
+  const sweepDryRunOk = async () => {
     const r = await call('nodes.sweepTestChannels --dry-run', 300_000);
     assert(r.dryRun === true && r.errors.length === 0, JSON.stringify(r).slice(0, 200));
     return `would start-close ${r.startedClose.length} · would close ${r.closed.length} · waiting ${r.pending.length}`;
-  });
+  };
+  if (noLinuxDocker) await check('nodes.sweepTestChannels --dry-run with no Linux Docker and no server yet: plain refusal', async () => cleanNoChainHost(await callFails('nodes.sweepTestChannels --dry-run')));
+  else await check('nodes.sweepTestChannels --dry-run sends nothing', sweepDryRunOk);
   await check('ssh.test fails cleanly on an unreachable host', async () => {
     const r = await call('ssh.test --host 192.0.2.1 --port 22 --username root --password x', 60_000);
     assert(r.ok === false && r.message, JSON.stringify(r));
@@ -678,6 +717,15 @@ async function main() {
   });
   await check('docker.overview + docker.prune', async () => {
     const o = await call('docker.overview', 60_000);
+    if (noLinuxDocker) {
+      // Windows-containers engine (lane 14 Windows): the overview names that reason (Manage Docker shows the switch
+      // advice from it) and prune refuses with the advice, never touching the Windows engine.
+      assert(!o.reachable && o.reason === noDockerReason, `overview with no Linux Docker (${noDockerReason}): ${JSON.stringify({ reachable: o.reachable, reason: o.reason, error: o.error })}`);
+      const err = await callFails('docker.prune');
+      const advice = noDockerReason === 'windows-containers' ? /Switch to Linux containers/ : /Docker Desktop/;
+      assert(advice.test(err) && !/\b(undefined|TypeError|ENOENT|EPIPE)\b/.test(err), `prune refusal not plain: ${err}`);
+      return `no Linux Docker (${noDockerReason}): overview names the reason, prune refuses with the advice`;
+    }
     assert(o.reachable && Array.isArray(o.sentinelImages), 'docker overview not reachable');
     const pr = await call('docker.prune', 120_000);
     assert(typeof pr.removed === 'number', 'prune shape');
@@ -722,8 +770,10 @@ async function main() {
     const keyPath = opt('ssh-key');
     sshFlag = ` --ssh-host ${host} --ssh-user ${opt('ssh-user', 'root')} --ssh-port ${opt('ssh-port', '22')}${keyPath ? ` --ssh-key-file "${path.resolve(keyPath).split(path.sep).join('/')}"` : ''}`;
   }
+  // A CI runner: the node publishes the runner's public address and the port check is skipped (no inbound traffic).
+  const deployExtra = `${opt('public-host') ? ` --host ${opt('public-host')}` : ''}${flag('skip-port-check') ? ' --skip-port-check' : ''}`;
   const ok4 = await check(`deploy.start + poll to done (${moniker}, wireguard, ports ${PORT}–${PORT + 4})`, async () => {
-    const started = await call(`deploy.start --target ${TARGET} --moniker ${moniker} --gb 0.002 --hr 0.001 --lease 0.001 --service wireguard --port ${PORT}${sshFlag}`, 120_000);
+    const started = await call(`deploy.start --target ${TARGET} --moniker ${moniker} --gb 0.002 --hr 0.001 --lease 0.001 --service wireguard --port ${PORT}${sshFlag}${deployExtra}`, 120_000);
     nodeId = started.nodeId;
     // Record the node key now: a deploy that fails later must still be provable empty by --finish.
     const early = await call(`nodes.get ${nodeId}`).catch(() => null);
@@ -734,6 +784,11 @@ async function main() {
     return `node ${nodeId}`;
   });
   if (!ok4) return report();
+  if (noLinuxDocker) {
+    // The deploy left this run connected to its server: the reads refused at P0/P2 now run there.
+    await check('program.status on the connected server (no Linux Docker here)', programStatusOk);
+    await check('nodes.sweepTestChannels --dry-run on the connected server sends nothing', sweepDryRunOk);
+  }
   let node = await call(`nodes.get ${nodeId}`);
   {
     const st = state.nodes.find((x) => x.nodeId === nodeId);
@@ -765,7 +820,7 @@ async function main() {
   // ── P4b: a deploy cancelled right after funding must reclaim the funds and leave no node ──
   phase('P4b failed-deploy recovery');
   await check('deploy.start → cancel after funding → key swept, node forgotten (independent RPC)', async () => {
-    const started = await call(`deploy.start --target ${TARGET} --moniker ${moniker}-x --gb 0.002 --hr 0.001 --service wireguard --port ${PORT + 10}${sshFlag}`, 120_000);
+    const started = await call(`deploy.start --target ${TARGET} --moniker ${moniker}-x --gb 0.002 --hr 0.001 --service wireguard --port ${PORT + 10}${sshFlag}${deployExtra}`, 120_000);
     const n2 = await call(`nodes.get ${started.nodeId}`);
     assert(n2?.operatorAddress, 'node record missing right after deploy.start');
     const key = n2.operatorAddress;
@@ -783,12 +838,25 @@ async function main() {
     assert(funded, 'never saw the funding step');
     const cancelled = await call(`deploy.cancel ${started.jobId}`);
     assert(cancelled === true, 'cancel returned false');
+    // Two right outcomes. Cancelled before open_node landed: the key is swept and the record forgotten. Cancelled just
+    // after it landed (a race the local target wins often, probe6 12-21): the app closes the node on chain and keeps
+    // the record, the only key to the bond, until the bond unlocks an hour later (not waited for, owner rule 12-21).
     let gone = false;
-    for (let i = 0; i < 40 && !gone; i++) {
+    let closing = null;
+    for (let i = 0; i < 40 && !gone && !closing; i++) {
       await sleep(5_000);
-      gone = !(await call(`nodes.get ${started.nodeId}`));
+      // A forgotten node is refused like any id the wallet does not own (owner rule 12-14).
+      const r = await cli.run(`nodes.get ${started.nodeId}`, 60_000);
+      gone = r.ok ? r.text.trim() === 'null' : /Node not found in the connected wallet/.test(r.error ?? '');
+      const rec = r.ok && !gone ? JSON.parse(r.text) : null;
+      if (rec?.removalStage && rec.nodePda && !(await rpc('getAccountInfo', [rec.nodePda, { encoding: 'base64', commitment: 'confirmed' }])).value) {
+        closing = rec;
+      }
     }
-    assert(gone, 'node record still present 200 s after cancel');
+    if (closing) {
+      return `cancel landed after open_node: node ${closing.nodePda.slice(0, 8)}… closed on chain, record kept in removal (${closing.removalStage}) until the bond unlocks (left locked)`;
+    }
+    assert(gone, 'node record still present 200 s after cancel, and the node is not closed on chain');
     const lam = (await rpc('getBalance', [key, { commitment: 'confirmed' }])).value;
     const tokens = await rpc('getTokenAccountsByOwner', [key, { programId: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb' }, { encoding: 'jsonParsed' }]);
     assert(lam <= 5_000 && tokens.value.length === 0, `key still holds ${lam} lamports / ${tokens.value.length} token account(s)`);
@@ -808,8 +876,11 @@ async function main() {
   });
   await check('nodes.status', async () => {
     const s = await call(`nodes.status ${nodeId}`, 180_000);
-    assert(s.chainStatus === 'listed' && s.reachable, `${s.chainStatus} reachable=${s.reachable} ${s.error ?? ''}`);
-    return `slot ${s.chainHeight} · expires ${s.listingExpiresAt} · ${s.logTail.length} log lines`;
+    // --skip-port-check says users cannot reach this host (a CI runner takes no inbound traffic; nodes.inspect detects
+    // the upstream firewall): listed is required, reachable is reported.
+    const noInbound = flag('skip-port-check');
+    assert(s.chainStatus === 'listed' && (s.reachable || noInbound), `${s.chainStatus} reachable=${s.reachable} ${s.error ?? ''}`);
+    return `slot ${s.chainHeight} · expires ${s.listingExpiresAt} · ${s.logTail.length} log lines${s.reachable ? '' : ' · not reachable from outside (no inbound traffic on this host)'}`;
   });
   await check('nodes.list contains the node', async () => {
     const l = await call('nodes.list');
@@ -903,7 +974,9 @@ async function main() {
     return 'same signature returned';
   });
   await check('nodes.specs reads the memo back from chain', async () => {
-    const r = await call(`nodes.specs ${nodeId}`, 60_000);
+    // The RPC's address history can lag some seconds behind the publish just above (Windows, 2026-12-13).
+    let r = await call(`nodes.specs ${nodeId}`, 60_000);
+    for (let i = 0; i < 6 && r?.signature !== specsSig; i++) { await sleep(5_000); r = await call(`nodes.specs ${nodeId}`, 60_000); }
     assert(r && r.memo.includes('specs:v1:') && r.signature === specsSig, JSON.stringify(r).slice(0, 160));
     return r.memo.slice(0, 120);
   });
@@ -1004,15 +1077,21 @@ async function main() {
     const waitSynced = async (label) => {
       const t0 = Date.now();
       let st;
-      while (Date.now() - t0 < 15 * 60_000) {
+      // A sync from height 0 on a slow runner (Intel Mac, colima VM) can pass 15 min while the height
+      // still climbs (lane 11, run 50908399037: 90% at 15 min, ageSec 0). Fail on 5 min without a new
+      // header or on 40 min in all, not on a fixed 15 min.
+      let best = -1, bestAt = t0;
+      while (Date.now() - t0 < 40 * 60_000 && Date.now() - bestAt < 5 * 60_000) {
         st = await call(`nodes.status ${nodeId}`, 60_000).catch(() => null);
         const s = st?.hnsSync?.state;
+        const h = st?.hnsSync?.height ?? -1;
+        if (h > best) { best = h; bestAt = Date.now(); }
         if (s === 'synced') return record('PASS', `${label}: app reports HNS synced`, `${Math.round((Date.now() - t0) / 1000)} s · height ${st.hnsSync.height}`, Date.now() - t0);
         if (s === 'unknown' || s === undefined) { await sleep(HNS_SYNC_MS); return record('SKIP', `${label}: app reports HNS synced`, `no sync status (image before 0.3.5): waited ${HNS_SYNC_MS / 1000} s`); }
         if (s === 'stalled') return record('FAIL', `${label}: app reports HNS synced`, `stalled: ${JSON.stringify(st.hnsSync)}`, Date.now() - t0);
         await sleep(10_000);
       }
-      return record('FAIL', `${label}: app reports HNS synced`, `not synced in 15 min: ${JSON.stringify(st?.hnsSync)}`, Date.now() - t0);
+      return record('FAIL', `${label}: app reports HNS synced`, `not synced in ${Math.round((Date.now() - t0) / 60_000)} min (no new header for ${Math.round((Date.now() - bestAt) / 1000)} s): ${JSON.stringify(st?.hnsSync)}`, Date.now() - t0);
     };
     const on = await check('nodes.setHns on → hnsd running and users\' DNS routed (≤ 12 min sync)', async () => {
       const r = await call(`nodes.setHns ${nodeId} on`, 420_000);
@@ -1126,7 +1205,9 @@ async function main() {
       await sleep(6_000);
       const st = await call(`nodes.status ${nodeId}`, 180_000);
       const c = await chain(nodeId);
-      if (st.reachable && c.status === 1 && c.listedAt + 86_400 > Date.now() / 1000) {
+      // No inbound traffic on this host (--skip-port-check): the daemon answering is the proof it is up.
+      const up = st.reachable || (flag('skip-port-check') && st.answers === true);
+      if (up && c.status === 1 && c.listedAt + 86_400 > Date.now() / 1000) {
         return `listed until ${new Date((c.listedAt + 86_400) * 1000).toISOString()}`;
       }
     }
@@ -1342,7 +1423,8 @@ async function finish(state, wallet) {
 
 async function report() {
   phase('P14 report');
-  await check('system.exportDiagnostics', async () => {
+  // A run that never reached the app still writes its report (the abort is the result), without a second error.
+  if (cli) await check('system.exportDiagnostics', async () => {
     const r = await call('system.exportDiagnostics', 60_000);
     assert(r.ok, r.error);
     return r.path;
@@ -1369,7 +1451,7 @@ async function report() {
   await fs.writeFile(`${base}.md`, md);
   console.log(`\n\x1b[1mRESULT: ${pass} pass · ${fail} fail · ${skip} skip\x1b[0m   report: ${base}.md`);
   console.log(rpcLine);
-  cli.close();
+  cli?.close();
   process.exitCode = fail ? 1 : 0;
 }
 

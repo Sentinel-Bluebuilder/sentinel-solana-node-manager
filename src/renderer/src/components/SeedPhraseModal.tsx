@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../store/app';
 import { MIcon } from './MIcon';
+import { rich, t } from '../i18n';
+import { copySecret } from '../lib/copy-secret';
 
 /**
  * Global seed-phrase save dialog. Mounted in Layout so it stays visible when
@@ -29,6 +31,8 @@ export function SeedPhraseModal() {
     pushToast,
     seedShowRequested,
     clearSeedShowRequest,
+    wallet,
+    walletEpoch,
   } = useApp();
   const [visible, setVisible] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -47,6 +51,9 @@ export function SeedPhraseModal() {
     if (!isDoneFrame) return;
     // Already armed for this exact deploy — don't reset the clock.
     if (captured?.jobId === progress!.jobId) return;
+    // Already saved by the person: storing it again would be cleared by the effect below and
+    // stored again here, without end, for as long as the finished deploy stays loaded.
+    if (seedAck[progress!.jobId]) return;
     setCaptured({
       jobId: progress!.jobId,
       nodeId: progress!.nodeId,
@@ -56,12 +63,19 @@ export function SeedPhraseModal() {
     setVisible(false);
     setConfirmed(false);
     if (timerRef.current) clearTimeout(timerRef.current);
+    // No cleanup here: storing the deploy above runs this effect again (captured.jobId changed),
+    // and a cleanup would stop the timer it has just set, so the window never opened by itself.
     timerRef.current = setTimeout(() => setDelayElapsed(true), POST_DONE_DELAY_MS);
-    return () => {
+  }, [isDoneFrame, progress, captured?.jobId, seedAck]);
+
+  // The timer ends with the component.
+  useEffect(
+    () => () => {
       if (timerRef.current) clearTimeout(timerRef.current);
       timerRef.current = null;
-    };
-  }, [isDoneFrame, progress, captured?.jobId]);
+    },
+    [],
+  );
 
   // User clicked "Show recovery phrase" on the Progress banner — bypass the
   // post-done grace delay and pop the modal immediately. We also consume the
@@ -89,6 +103,7 @@ export function SeedPhraseModal() {
   }, [captured, seedAck]);
 
   if (!captured) return null;
+  if (!wallet?.address) return null;
   if (seedAck[captured.jobId]) return null;
   if (!delayElapsed) return null;
 
@@ -112,8 +127,8 @@ export function SeedPhraseModal() {
   const onContinue = () => {
     if (!confirmed) {
       pushToast({
-        title: 'Record the recovery phrase before continuing',
-        body: 'Tick the checkbox once you have it stored offline.',
+        title: t('Save the recovery phrase first'),
+        body: t('Confirm once it is stored offline.'),
         tone: 'warn',
       });
       return;
@@ -148,19 +163,17 @@ export function SeedPhraseModal() {
       >
         <div className="px-5 py-4" style={{ borderBottom: '1px solid var(--border)' }}>
           <div
-            className="flex items-center gap-2 text-[11px] uppercase tracking-wider font-semibold"
+            className="flex items-center gap-2 text-[11px] uppercase tracking-wider font-medium"
             style={{ color: 'var(--green)' }}
           >
             <MIcon name="check_circle" size={14} />
-            Deployment complete
+            {t('Deployment complete')}
           </div>
-          <div className="mt-1 text-base font-semibold" style={{ color: 'var(--text)' }}>
-            Node deployed — save your recovery phrase
+          <div className="mt-1 text-base font-medium" style={{ color: 'var(--text)' }}>
+            {t('Node deployed. Save its recovery phrase.')}
           </div>
           <div className="mt-1 text-[12px]" style={{ color: 'var(--text-muted)' }}>
-            The app keeps an encrypted backup of this key on this device (it signs withdrawals and
-            removal for you). Save the phrase offline as well: it is the only way to control the node
-            and its bond from another machine, or if this device is lost.
+            {t('The app keeps an encrypted copy on this device. Save the phrase offline too: your wallet phrase does not bring this node back if this computer is lost.')}
           </div>
         </div>
 
@@ -168,51 +181,53 @@ export function SeedPhraseModal() {
           <div className="flex items-center gap-1.5 flex-wrap">
             <button className="btn btn-secondary btn-sm" onClick={() => setVisible((v) => !v)}>
               <MIcon name={visible ? 'visibility_off' : 'visibility'} size={12} />
-              {visible ? 'Hide' : 'Reveal'}
+              {visible ? t('Hide') : t('Reveal')}
             </button>
             <button
               className="btn btn-ghost btn-sm"
               disabled={!visible}
               onClick={async () => {
-                await navigator.clipboard.writeText(mnemonic);
-                pushToast({ title: 'Recovery phrase copied to clipboard', tone: 'success' });
+                await copySecret(mnemonic);
+                if (useApp.getState().walletEpoch !== walletEpoch) return;
+                pushToast({ title: t('Recovery phrase copied to clipboard'), tone: 'success' });
               }}
             >
               <MIcon name="content_copy" size={12} />
-              Copy
+              {t('Copy')}
             </button>
             <button
               className="btn btn-secondary btn-sm"
               disabled={!visible}
-              title={!visible ? 'Reveal the phrase first' : 'Save the phrase to a file you choose'}
+              title={!visible ? t('Reveal the phrase first') : t('Save the phrase to a file you choose')}
               onClick={async () => {
                 if (!captured.nodeId) return;
                 const res = await window.api.nodes.exportMnemonic(captured.nodeId, mnemonic);
+                if (useApp.getState().walletEpoch !== walletEpoch) return;
                 if (res.ok)
                   pushToast({
-                    title: 'Recovery phrase exported',
+                    title: t('Recovery phrase exported'),
                     body: res.path,
                     tone: 'success',
                   });
                 else if (!res.cancelled)
                   pushToast({
-                    title: 'Unable to export phrase',
+                    title: t('Could not export the phrase'),
                     body: res.error,
                     tone: 'error',
                   });
               }}
             >
               <MIcon name="save" size={12} />
-              Export to file…
+              {t('Export to file')}
             </button>
             <button
               className="btn btn-ghost btn-sm"
               onClick={() => setSecurityInfoOpen((v) => !v)}
               aria-expanded={securityInfoOpen}
-              title="How are these keys stored?"
+              title={t('How are these keys stored?')}
             >
               <MIcon name={securityInfoOpen ? 'expand_less' : 'shield'} size={12} />
-              {securityInfoOpen ? 'Hide security info' : 'How are these keys stored?'}
+              {securityInfoOpen ? t('Hide security info') : t('How are these keys stored?')}
             </button>
           </div>
 
@@ -227,56 +242,41 @@ export function SeedPhraseModal() {
                 lineHeight: 1.55,
               }}
             >
-              <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--text)' }}>
+              <div className="flex items-center gap-1.5 font-medium" style={{ color: 'var(--text)' }}>
                 <MIcon name="shield" size={14} />
-                Where your keys live
+                {t('Where your keys live')}
               </div>
 
               <div>
-                <span style={{ color: 'var(--text)', fontWeight: 600 }}>Encrypted on this device.</span>{' '}
+                <span style={{ color: 'var(--text)', fontWeight: 500 }}>{t('Encrypted on this device.')}</span>{' '}
                 <span style={{ color: 'var(--text-muted)' }}>
-                  The app already stored this key, encrypted with your operating system's keystore —
-                  Windows DPAPI, macOS Keychain, or Linux libsecret — through Electron's
-                  <span className="mono-inline"> safeStorage</span> API, in its local data folder. Only your
-                  OS user account on this machine can decrypt it; it never leaves the device. Node
-                  Details → Recovery phrase shows it again whenever you need it.
+                  {t('The app\'s copy is encrypted by your operating system\'s keychain. You can show it again from the node\'s page. The computer or server that runs the node also holds the key, because the node signs with it.')}
                 </span>
               </div>
 
               <div>
-                <span style={{ color: 'var(--text)', fontWeight: 600 }}>Export to file.</span>{' '}
+                <span style={{ color: 'var(--text)', fontWeight: 500 }}>{t('Export to file.')}</span>{' '}
                 <span style={{ color: 'var(--text-muted)' }}>
-                  Writes the recovery phrase to a plain-text <span className="mono-inline">.txt</span>
-                  {' '}file at the path you choose, with file permissions <span className="mono-inline">0600</span>
-                  {' '}(owner-read-only on macOS/Linux). Anyone who can read that file can control the
-                  operator wallet — store it offline (USB, paper, hardware backup) and delete it from
-                  online disks once safely archived.
+                  {t('Saves the phrase as a plain text file. Anyone who can read it controls the node. Move it offline, then delete it from this computer.')}
                 </span>
               </div>
 
               <div>
-                <span style={{ color: 'var(--text)', fontWeight: 600 }}>Reveal / Copy.</span>{' '}
+                <span style={{ color: 'var(--text)', fontWeight: 500 }}>{t('Reveal / Copy.')}</span>{' '}
                 <span style={{ color: 'var(--text-muted)' }}>
-                  Shows or copies the phrase to your system clipboard. Clipboards are not secure
-                  storage — paste it into your offline backup, then clear the clipboard.
+                  {t('The clipboard is not safe storage. Paste the phrase into your backup, then clear it.')}
                 </span>
               </div>
 
               <div>
-                <span style={{ color: 'var(--text)', fontWeight: 600 }}>App wallet vs. node keys.</span>{' '}
+                <span style={{ color: 'var(--text)', fontWeight: 500 }}>{t('Wallet and node keys.')}</span>{' '}
                 <span style={{ color: 'var(--text-muted)' }}>
-                  The same protections apply to your app wallet seed
-                  (<span className="mono-inline">userData/wallet.secret</span>, also encrypted by safeStorage)
-                  and to per-node operator keys you choose to back up
-                  (<span className="mono-inline">store.nodeBackups</span> in the same encrypted form).
-                  SSH credentials are never persisted to disk.
+                  {t('Your wallet and every node key are protected the same way.')}
                 </span>
               </div>
 
               <div style={{ color: 'var(--text-muted)' }}>
-                <span style={{ color: 'var(--yellow)', fontWeight: 600 }}>Off-device copy.</span> If this
-                computer (or its encrypted app data) is lost, the exported or written-down phrase is the
-                only way to reach the node key, its bond and its revenue.
+                {rich('<0>Off-device copy.</0> If this computer is lost, you need your saved phrase, or the login of the node’s server, to get back to the node, its bond and its earnings.', undefined, [<span style={{ color: 'var(--yellow)', fontWeight: 500 }} />])}
               </div>
             </div>
           )}
@@ -303,7 +303,7 @@ export function SeedPhraseModal() {
                 >
                   <span
                     className="tabular-nums flex-shrink-0"
-                    style={{ color: 'var(--text-dim)', fontSize: 10, width: 16 }}
+                    style={{ color: 'var(--text-dim)', fontSize: 11, width: 16 }}
                   >
                     {String(i + 1).padStart(2, '0')}
                   </span>
@@ -316,7 +316,7 @@ export function SeedPhraseModal() {
                       fontWeight: 500,
                       letterSpacing: visible ? 'normal' : '1px',
                     }}
-                    title={visible ? word : 'hidden'}
+                    title={visible ? word : t('hidden')}
                   >
                     {visible ? word : '••••••'}
                   </span>
@@ -340,11 +340,11 @@ export function SeedPhraseModal() {
               onChange={(e) => setConfirmed(e.target.checked)}
               className="h-4 w-4"
             />
-            I have securely stored this node's recovery phrase.
+            {t('I saved this node\'s recovery phrase.')}
           </label>
           <button className="btn btn-primary" disabled={!confirmed} onClick={onContinue}>
             <MIcon name="arrow_forward" size={14} />
-            Continue
+            {t('Continue')}
           </button>
         </div>
       </div>

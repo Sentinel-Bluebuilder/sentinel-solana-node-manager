@@ -74,6 +74,29 @@ describe('store recovery', () => {
     expect((await readStore()).nodes.map((n) => n.id)).toEqual(['n1']);
   });
 
+  it.each([
+    ['a node that is not a record', { ...good, nodes: [null] }],
+    ['a node without an id', { ...good, nodes: [{ moniker: 'x' }] }],
+    ['events that are not a list', { ...good, events: {} }],
+    ['key backups that are not a map', { ...good, nodeBackups: ['blob'] }],
+    ['a wallet that is not a wallet', { ...good, wallet: 'abc' }],
+  ])('a store with %s counts as damaged: kept aside, backup restored', async (_what, broken) => {
+    writeFileSync(BAK, JSON.stringify(good));
+    writeFileSync(STORE, JSON.stringify(broken));
+    const { readStore } = await fresh();
+    const s = await readStore();
+    expect(s.nodes.map((n) => n.id)).toEqual(['n1']);
+    expect(Array.isArray(s.events)).toBe(true);
+    expect(readdirSync(DIR).filter((f) => f.startsWith('store.json.damaged-'))).toHaveLength(1);
+  });
+
+  it('control: empty and missing optional fields still load as a good store', async () => {
+    writeFileSync(STORE, JSON.stringify({ wallet: null, nodes: [{ id: 'n2' }], events: null }));
+    const { readStore } = await fresh();
+    expect((await readStore()).nodes.map((n) => n.id)).toEqual(['n2']);
+    expect(readdirSync(DIR).some((f) => f.startsWith('store.json.damaged-'))).toBe(false);
+  });
+
   // NM032 changed this rule: a .bak exists only after an earlier save, so a missing store beside one is
   // lost data (a crash between unlink and rename, a deleted file), not a fresh install.
   it('a missing store with a backup is restored from the backup (NM032)', async () => {

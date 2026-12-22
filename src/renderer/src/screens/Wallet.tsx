@@ -1,527 +1,359 @@
-import { useMemo, useState } from 'react';
+import { canWithdraw, unreadRevenueText, withdrawableText } from '../lib/claim';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import type { DeployedNode } from '../../../shared/types';
 import { PageHeader } from '../components/PageHeader';
-import { StatCard } from '../components/StatCard';
 import { QRCode } from '../components/QRCode';
 import { MIcon } from '../components/MIcon';
+import { WalletPhrase } from '../components/WalletPhrase';
 import { TestEscrowCard } from '../components/TestEscrowCard';
 import { useApp } from '../store/app';
-import { fmtDVPN, relativeTime, shortAddr } from '../lib/format';
-import { KIND_ICON } from '../lib/events';
-import type { AppEvent, SendTxResult } from '../../../shared/types';
-import { LAMPORTS_PER_SOL, maxSendableSol, solReserveLamports } from '../../../shared/sol-reserve';
+import { logoutText } from '../lib/logout-text';
+import { figure, fmtSol, fmtSpendable } from '../lib/format';
+import { WalletHistory } from './WalletHistory';
+import { WalletTransfer } from './WalletTransfer';
+import './wallet.css';
+import { numberFormat, t } from '../i18n';
 
-export function Wallet() {
-  const { wallet, nodes, events, refreshWallet, refreshNodes, confirm, pushToast, logoutWallet, navigate } =
-    useApp();
-  const [copied, setCopied] = useState(false);
-  const [toAddr, setToAddr] = useState('');
-  const [amount, setAmount] = useState('');
-  const [memo, setMemo] = useState('');
-  const [solAmount, setSolAmount] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<SendTxResult | null>(null);
-  const [walletSel, setWalletSel] = useState<string>('app');
+const walletBalance = numberFormat({ minimumFractionDigits: 2, maximumFractionDigits: 6 });
+const assetMarks = {
+  tDVPN: './brand/sentinel-shield-transparent.png',
+  SOL: './brand/solana-mark.svg',
+} as const;
 
-  const selectedNode = walletSel === 'app' ? null : nodes.find((n) => n.id === walletSel) ?? null;
-  const viewingOperator = !!selectedNode;
-  const viewAddress = viewingOperator ? selectedNode!.operatorAddress : wallet?.address ?? null;
-  const viewBalance = viewingOperator ? selectedNode!.balanceDVPN : wallet?.balanceDVPN ?? 0;
-  const viewLabel = viewingOperator ? `${selectedNode!.moniker} operator` : 'App wallet';
-
-  const walletHistory: AppEvent[] = useMemo(
-    () =>
-      events.filter((e) =>
-        ['withdraw-sent', 'withdraw-failed', 'wallet-created', 'wallet-restored', 'funds-swept', 'bond-withdrawn'].includes(
-          e.kind,
-        ),
-      ),
-    [events],
+function WalletAssetRow({ name, ticker, value, detail }: {
+  name: string;
+  ticker: keyof typeof assetMarks;
+  value: string;
+  detail?: string;
+}) {
+  return (
+    <div className="wl-asset-row">
+      <span className="wl-coin"><img alt="" src={assetMarks[ticker]} /></span>
+      <div className="wl-asset-copy">
+        <h3>{name}</h3>
+        <p>{ticker}</p>
+      </div>
+      <strong title={detail}><bdi>{value}</bdi></strong>
+    </div>
   );
+}
 
-  const gasHint = 0; // fees are paid in SOL, not tDVPN
-  const BASE58_ADDR = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-  const amountNum = Number(amount) || 0;
-  const solNum = Number(solAmount) || 0;
-  const solBalance = wallet?.balanceSOL ?? 0;
-  const secretWord = wallet?.secretKind === 'keyfile' ? 'key file' : 'recovery phrase';
-  const trimmedAddr = toAddr.trim();
-  const balance = wallet?.balanceDVPN ?? 0;
-  const addrError =
-    trimmedAddr.length === 0
-      ? null
-      : trimmedAddr.startsWith('sent1')
-        ? 'That is a Sentinel (Cosmos) address. This app sends on Solana devnet — paste a Solana address.'
-        : !BASE58_ADDR.test(trimmedAddr)
-          ? 'Address is malformed. A Solana address is 32–44 base58 characters.'
-          : trimmedAddr === wallet?.address
-            ? 'Recipient cannot be your own wallet address.'
-            : null;
-  const amountError =
-    amount.trim().length === 0
-      ? null
-      : !Number.isFinite(amountNum) || amountNum < 0
-        ? 'Amount must be zero or more.'
-        : amountNum + gasHint > balance
-          ? `Not enough tDVPN. You have ${fmtDVPN(balance, 6)} tDVPN.`
-          : null;
-  const solError =
-    solAmount.trim().length === 0
-      ? null
-      : !Number.isFinite(solNum) || solNum < 0
-        ? 'SOL amount must be zero or more.'
-        : solNum > maxSendableSol(solBalance, amountNum > 0)
-          ? `Too much: at most ${maxSendableSol(solBalance, amountNum > 0)} SOL. The wallet keeps ${(solReserveLamports(amountNum > 0) / LAMPORTS_PER_SOL).toFixed(5)} SOL for the fee, its own rent${amountNum > 0 ? ' and the recipient\'s token account' : ''}.`
-          : null;
-  const canSend =
-    !busy &&
-    BASE58_ADDR.test(trimmedAddr) &&
-    trimmedAddr !== wallet?.address &&
-    !amountError &&
-    !solError &&
-    (amountNum > 0 || solNum > 0) &&
-    solBalance * LAMPORTS_PER_SOL >= solReserveLamports(amountNum > 0) && // fee + rent are paid in SOL (fix C)
-    amountNum + gasHint <= balance;
+function WalletPicker({ nodes, selected, onSelect }: {
+  nodes: DeployedNode[]; selected?: DeployedNode; onSelect: (id: string) => void;
+}) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const popup = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const [filter, setFilter] = useState('');
+  const [highlighted, setHighlighted] = useState<string>();
+  const query = filter.trim().toLowerCase();
+  const matches = nodes.filter((node) => (node.moniker || node.name).toLowerCase().includes(query));
+  const options = ['app', ...matches.map((node) => node.id)];
+  const active = highlighted && options.includes(highlighted) ? highlighted : query ? matches[0]?.id : undefined;
+  const walletLabel = t('App wallet');
+  const currentLabel = selected ? selected.moniker || selected.name : walletLabel;
+  const pickerLabel = t('Wallet to view');
 
-  const copy = async () => {
-    if (!viewAddress) return;
-    await navigator.clipboard.writeText(viewAddress);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1400);
+  useEffect(() => {
+    const panel = popup.current!;
+    const focusSearch = () => {
+      if (panel.matches(':popover-open')) search.current?.focus();
+    };
+    panel.addEventListener('toggle', focusSearch);
+    return () => panel.removeEventListener('toggle', focusSearch);
+  }, []);
+
+  function choose(value: string) {
+    onSelect(value);
+    popup.current?.hidePopover();
+    trigger.current?.focus();
+  }
+
+  function handleSearchKey(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === 'Enter' && active) {
+      event.preventDefault();
+      choose(active);
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    const index = active ? options.indexOf(active) : event.key === 'ArrowUp' ? options.length : -1;
+    const next = Math.max(0, Math.min(options.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+    setHighlighted(options[next]);
+    document.getElementById(`${id}-${options[next]}`)?.scrollIntoView({ block: 'nearest' });
+  }
+
+  const option = (value: string, label: string) => {
+    const isSelected = value === (selected?.id ?? 'app');
+    return <div key={value} id={`${id}-${value}`} role="option" aria-selected={isSelected}
+      data-active={active === value || undefined} className="wl-wallet-option" onClick={() => choose(value)}>
+      {isSelected && <MIcon name="check" size={15} />}<span dir="auto">{label}</span>
+    </div>;
   };
 
-  const send = async () => {
-    const parts = [amountNum > 0 ? `${amountNum} tDVPN` : '', solNum > 0 ? `${solNum} SOL` : ''].filter(Boolean).join(' + ');
+  return <>
+    <button ref={trigger} type="button" className="wl-select-wrap wl-wallet-trigger" title={currentLabel}
+      aria-label={`${pickerLabel}: ${currentLabel}`} aria-haspopup="dialog" {...{ popovertarget: id }}
+      onClick={() => {
+        setFilter('');
+        setHighlighted(undefined);
+        if (list.current) list.current.scrollTop = 0;
+      }}>
+      <MIcon name="account_balance_wallet" size={17} />
+      <span className="node-name-label" dir="auto">{currentLabel}</span>
+      <MIcon name="expand_more" size={15} />
+    </button>
+    <div ref={popup} id={id} role="dialog" aria-label={pickerLabel} className="wl-wallet-popover" {...{ popover: 'auto' }}
+      onBlur={(event) => {
+        if (event.relatedTarget && event.relatedTarget !== trigger.current && !event.currentTarget.contains(event.relatedTarget)) {
+          event.currentTarget.hidePopover();
+        }
+      }}>
+      <div className="act-search wl-wallet-search">
+        <MIcon className="act-search-ic" name="search" size={15} />
+        <input ref={search} className="field-input" role="combobox" aria-label={t('Search nodes')} aria-autocomplete="list"
+          aria-expanded="true" aria-controls={`${id}-list`} aria-activedescendant={active ? `${id}-${active}` : undefined}
+          placeholder={t('Search nodes')} autoComplete="off" spellCheck={false} value={filter}
+          onKeyDown={handleSearchKey} onChange={(event) => {
+            setFilter(event.target.value);
+            setHighlighted(undefined);
+            if (list.current) list.current.scrollTop = 0;
+          }} />
+      </div>
+      <div ref={list} id={`${id}-list`} role="listbox" aria-label={pickerLabel} className="wl-wallet-options">
+        {option('app', walletLabel)}
+        {matches.length > 0 && <div role="group" aria-labelledby={`${id}-nodes`} className="wl-wallet-group">
+          <div id={`${id}-nodes`}>{t('Node wallets')}</div>
+          {matches.map((node) => option(node.id, node.moniker || node.name))}
+        </div>}
+      </div>
+      {query && matches.length === 0 && <p className="wl-wallet-empty" role="status">{t('No nodes match.')}</p>}
+    </div>
+  </>;
+}
+
+function CopyAddress({ address, iconOnly = false }: { address: string; iconOnly?: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const pushToast = useApp((s) => s.pushToast);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), 1400);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(address);
+      setCopied(true);
+    } catch (err) {
+      console.warn('[wallet] clipboard unavailable', (err as Error)?.message ?? String(err));
+      pushToast({ title: t('Could not copy address'), body: t('Select the receiving address to copy it manually.'), tone: 'error' });
+    }
+  }
+  return (
+    <button type="button" className={iconOnly ? 'wl-copy-address' : 'btn btn-primary'} onClick={copy}
+      aria-label={copied ? t('Address copied') : t('Copy receiving address')}
+      title={iconOnly ? (copied ? t('Copied') : t('Copy address')) : address}>
+      <MIcon name={copied ? 'check' : 'content_copy'} size={14} />
+      {!iconOnly && (copied ? t('Copied') : t('Copy address'))}
+    </button>
+  );
+}
+
+function WalletDialog({ title, dismiss, busy, children }: {
+  title: string; dismiss: () => void; busy: boolean; children: ReactNode;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const previousTitle = useRef(title);
+  useEffect(() => {
+    const el = ref.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  useEffect(() => {
+    if (previousTitle.current !== title) {
+      ref.current?.querySelector<HTMLElement>('h2')?.focus();
+      previousTitle.current = title;
+    }
+  }, [title]);
+  return (
+    <dialog ref={ref} aria-labelledby="wl-dialog-title" className="wl-dialog"
+      onCancel={(e) => { e.preventDefault(); if (!busy) dismiss(); }}>
+      <header className="wl-dialog-head">
+        <h2 id="wl-dialog-title" tabIndex={-1}>{title}</h2>
+        <button className="btn btn-ghost btn-sm" aria-label={t('Close dialog')} disabled={busy} onClick={dismiss}>
+          <MIcon name="close" size={18} />
+        </button>
+      </header>
+      {children}
+    </dialog>
+  );
+}
+
+interface NodeWalletScope {
+  id: string;
+  available: number;
+  balanceText: string;
+  balanceDetail: string;
+  locked: boolean;
+  onWithdraw: () => void;
+}
+
+type WalletScope = NodeWalletScope | { id: string; unavailable: true };
+
+export function Wallet({ scope }: { scope?: WalletScope } = {}) {
+  const { wallet, nodes, liveStatuses, refreshWallet, refreshNodes, refreshStatus, confirm, pushToast, logoutWallet, navigate } = useApp();
+  const [selection, setSelection] = useState('app');
+  const [panel, setPanel] = useState<'send' | 'receive' | 'phrase' | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [transferTitle, setTransferTitle] = useState(t('Send funds'));
+  useEffect(() => {
+    setPanel(null);
+    setSending(false);
+  }, [wallet?.address]);
+
+  const unavailable = !!scope && 'unavailable' in scope;
+  const node = unavailable ? undefined : nodes.find((item) => item.id === (scope?.id ?? selection));
+  const withdrawal = scope && !('unavailable' in scope) ? scope : undefined;
+  const address = unavailable ? undefined : node ? node.operatorAddress : wallet?.address;
+  // A wallet whose balance was never read from chain shows a dash, not 0.
+  const balance = unavailable ? undefined : node ? node.balanceDVPN : wallet?.balanceReadAt === undefined ? undefined : wallet.balanceDVPN;
+  const sol = unavailable ? undefined : node ? node.balanceSOL : wallet?.balanceReadAt === undefined ? undefined : wallet.balanceSOL;
+  const feeBalance = sol === undefined ? '—' : fmtSol(sol);
+  const displayBalance = balance === undefined ? '—' : walletBalance.format(balance);
+  const revenueStatus = withdrawal ? liveStatuses[withdrawal.id] : undefined;
+  const revenue = revenueStatus?.revenueDVPN;
+  const cachedRevenue = revenue != null && Boolean(revenueStatus?.revenueReadAt);
+  const hasPhrase = Boolean(wallet?.address && wallet.hasMnemonic && wallet.secretKind !== 'keyfile');
+  const secret = wallet?.secretKind === 'keyfile' ? t('key file') : t('recovery phrase');
+  // Some of the sum is a remembered value (the chain did not answer): marked with a star and a title.
+  // The count beside the sum covers the same nodes as the sum.
+  const payingNodes = nodes.filter(canWithdraw).length;
+  const revenueRemembered = nodes.some((n) => canWithdraw(n) && liveStatuses[n.id]?.revenueReadAt);
+  // The same nodes and the same sum as Claim all on My Nodes and Earnings (lib/claim.ts).
+  const totalNodeBalance = withdrawableText(nodes.filter(canWithdraw), liveStatuses);
+  const totalUnread = unreadRevenueText(nodes.filter(canWithdraw), liveStatuses);
+
+  async function refresh() {
+    setRefreshing(true);
+    // Node balances and revenue come from the status read, not from the stored list.
+    try { await Promise.all([refreshWallet(true), refreshNodes(), ...nodes.map((n) => refreshStatus(n.id, true).catch((err: unknown) => console.warn('wallet: node status not read', n.id, err)))]); }
+    finally { setRefreshing(false); }
+  }
+
+  async function logout() {
     const ok = await confirm({
-      title: 'Send from the app wallet',
-      body: `Send ${parts} to ${shortAddr(toAddr.trim(), 10, 6)}? One signed transaction goes to Solana devnet (fee ≈ 0.000005 SOL).`,
-      tone: 'info',
-      confirmLabel: 'Broadcast',
+      variant: 'wallet-logout',
+      title: t('Log out of this wallet?'),
+      body: logoutText(wallet, nodes),
+      tone: 'danger', confirmLabel: t('Log out'), requireType: 'LOGOUT',
     });
     if (!ok) return;
-    setBusy(true);
-    setResult(null);
     try {
-      const res = await window.api.wallet.send({
-        to: toAddr.trim(),
-        amountDVPN: amountNum,
-        amountSOL: solNum > 0 ? solNum : undefined,
-        memo: memo || undefined,
-      });
-      setResult(res);
-      if (res.ok) {
-        pushToast({
-          title: 'Transaction broadcast',
-          body: `Transaction hash: ${res.txHash?.slice(0, 16)}…`,
-          tone: 'success',
-        });
-        setAmount('');
-        setSolAmount('');
-        setMemo('');
-        await refreshWallet();
-        await refreshNodes();
-      } else {
-        pushToast({ title: 'Broadcast failed', body: res.error, tone: 'error' });
-      }
-    } finally {
-      setBusy(false);
+      await logoutWallet(wallet?.address ?? null);
+      pushToast({ title: t('Logged out'), body: t('The wallet was removed from this device.'), tone: 'success' });
+    } catch (err) {
+      pushToast({ title: t('Logout failed'), body: err instanceof Error ? err.message : String(err), tone: 'error' });
     }
-  };
-
-  const totalNodeBalance = nodes.reduce((sum, n) => sum + n.balanceDVPN, 0);
+  }
 
   return (
-    <div className="flex flex-col h-full min-h-0 gap-3">
-      <PageHeader
-        title="Wallet"
-        subtitle="Send tDVPN, monitor transactions, and consolidate revenue from your nodes (Solana devnet)."
-        right={
-          <>
-            <select
-              className="field-input"
-              value={walletSel}
-              onChange={(e) => setWalletSel(e.target.value)}
-              style={{ minWidth: 180, fontSize: 12.5, padding: '6px 8px' }}
-              title="Switch wallet view"
-            >
-              <option value="app">App wallet</option>
-              {nodes.length > 0 && <option disabled>──────────</option>}
-              {nodes.map((n) => (
-                <option key={n.id} value={n.id}>
-                  {n.moniker} · {fmtDVPN(n.balanceDVPN)} tDVPN
-                </option>
-              ))}
-            </select>
-            <button className="btn btn-secondary" onClick={() => void refreshWallet()}>
-              <MIcon name="refresh" size={14} />
-              Refresh balances
-            </button>
-            <button
-              className="btn btn-danger"
-              onClick={async () => {
-                const ok = await confirm({
-                  title: 'Log out of this wallet?',
-                  body: `The encrypted ${secretWord} will be removed from this device. You can only sign back in if you have a copy of the ${secretWord}. Running nodes are not affected; their keys stay backed up in the app.`,
-                  tone: 'danger',
-                  confirmLabel: 'Log out',
-                  requireType: 'LOGOUT',
-                });
-                if (!ok) return;
-                await logoutWallet();
-                pushToast({
-                  title: 'Logged out',
-                  body: 'The encrypted wallet vault has been cleared from this device.',
-                  tone: 'success',
-                });
-              }}
-            >
-              <MIcon name="logout" size={14} />
-              Log out
-            </button>
-          </>
-        }
-      />
+    <div className="wl-page data-page data-page-fit">
+      {!scope && <PageHeader title={t('Wallet')} right={<>
+        <button className="btn btn-secondary" onClick={refresh} disabled={refreshing}>
+          <MIcon name="refresh" size={15} />{refreshing ? t('Refreshing') : t('Refresh balances')}
+        </button>
+        {hasPhrase && <button className="btn btn-secondary" onClick={() => setPanel('phrase')}><MIcon name="key" size={15} />{t('Show recovery phrase')}</button>}
+        {wallet?.address
+          ? <button className="btn btn-ghost" onClick={logout}><MIcon name="logout" size={15} />{t('Log out')}</button>
+          : <button className="btn btn-primary" onClick={() => navigate({ name: 'wallet-setup' })}><MIcon name="add" size={15} />{t('Create or restore a wallet')}</button>}
+      </>} />}
 
-      <div className="grid grid-cols-12 gap-3">
-        <StatCard
-          className="col-span-12 md:col-span-4"
-          label={viewLabel}
-          value={`${fmtDVPN(viewBalance)} tDVPN`}
-          caption={viewAddress ? shortAddr(viewAddress, 10, 6) : '—'}
-          accent="accent"
-        />
-        <StatCard
-          className="col-span-12 md:col-span-4"
-          label="Node operators"
-          value={`${fmtDVPN(totalNodeBalance)} tDVPN`}
-          caption={`${nodes.length} node${nodes.length === 1 ? '' : 's'}`}
-          accent="accent"
-        />
-        <StatCard
-          className="col-span-12 md:col-span-4"
-          label="Wallet events"
-          value={walletHistory.length.toString()}
-          caption="all time"
-        />
-      </div>
-
-      <div className="grid grid-cols-12 gap-3">
-        {/* DEPOSIT */}
-        <div className="card col-span-12 lg:col-span-5">
-          <div className="card-header">
-            <div className="card-title flex items-center gap-2">
-              <MIcon name="south" size={14} style={{ color: 'var(--accent)' }} />
-              Receive tDVPN
-            </div>
-          </div>
-          <div className="card-body flex flex-col gap-3">
-            <div
-              className="flex flex-col items-center p-3"
-              style={{
-                background: 'var(--bg-input)',
-                border: '1px solid var(--border)',
-                borderRadius: 'var(--radius-md)',
-              }}
-            >
-              {viewAddress ? (
-                <>
-                  <QRCode value={viewAddress} size={112} />
-                  <div
-                    className="mt-3 mono-inline text-[10px] break-all text-center"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    {viewAddress}
-                  </div>
-                  <button className="btn btn-ghost mt-1 text-xs" onClick={copy}>
-                    <MIcon name="content_copy" size={12} /> {copied ? 'Copied' : 'Copy address'}
-                  </button>
-                </>
-              ) : (
-                <div className="text-xs" style={{ color: 'var(--text-dim)' }}>
-                  Wallet has not been set up yet.
-                </div>
-              )}
-            </div>
-            <div
-              className="text-[11px] leading-relaxed flex items-start gap-2"
-              style={{ color: 'var(--text-dim)' }}
-            >
-              <MIcon name="lock" size={12} style={{ marginTop: 2 }} />
-              The wallet {secretWord} is encrypted by the OS keychain and never leaves this device. SOL: {solBalance.toFixed(4)} (fees and node rent).
-            </div>
-          </div>
+      {!scope && !node && hasPhrase && !wallet?.phraseChecked && (
+        <div className="callout callout-warn wl-unchecked" role="status">
+          <div><strong>{t('Check that you saved your recovery phrase')}</strong>
+            <p>{t('No copy of it was confirmed here yet. Without a copy, this wallet is lost if this computer is.')}</p></div>
         </div>
-
-        {/* SEND */}
-        <div className="card col-span-12 lg:col-span-7">
-          <div className="card-header">
-            <div className="card-title flex items-center gap-2">
-              <MIcon name="north_east" size={14} style={{ color: 'var(--green)' }} />
-              {viewingOperator ? 'Operator wallet' : 'Send tDVPN'}
-            </div>
+      )}
+      <div className="wl-overview">
+        <section className="card wl-account" aria-label={t('Selected wallet')}>
+          <div className="wl-account-top">
+            {scope ? <span className="wl-select-wrap wl-node-title"><MIcon name="account_balance_wallet" size={17}/>{t('Node wallet')}</span>
+              : <WalletPicker nodes={nodes} selected={node} onSelect={setSelection} />}
+            <span className="wl-network"><img alt="" src="./brand/solana-mark.svg" />Solana devnet</span>
           </div>
-          {viewingOperator ? (
-            <div className="card-body flex flex-col gap-2.5">
-              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                This is a read-only view of the on-chain balance for the{' '}
-                <b style={{ color: 'var(--text)' }}>{selectedNode!.moniker}</b> node key — the
-                node's on-chain owner. The app keeps an encrypted backup of it: use{' '}
-                <b style={{ color: 'var(--text)' }}>Node details → Withdraw</b> to move revenue to
-                your wallet; removing the node returns its bond and sweeps this key automatically.
+          <div className="wl-balance">
+            <h2>{scope ? t('Ready to withdraw') : node ? t('Node wallet balance') : t('Wallet balance')}</h2>
+            <p title={withdrawal?.balanceDetail} aria-description={withdrawal?.balanceDetail}>
+              <bdi>{withdrawal?.balanceText ?? displayBalance}</bdi> <small>tDVPN</small>
+            </p>
+          </div>
+          <footer className="wl-account-foot">
+            <div className="wl-account-address">
+              <span>{t('Wallet address')}</span>
+              <div className="wl-address-row">
+                {address ? <>
+                  <bdi className="wl-full-address" dir="ltr" title={address}><span className="row-text">{address.slice(0, -6)}</span>{address.slice(-6)}</bdi>
+                  <CopyAddress key={address} address={address} iconOnly />
+                </> : <span className="wl-full-address">—</span>}
               </div>
-              <div
-                className="px-3 py-2.5 text-xs flex flex-col gap-1"
-                style={{
-                  background: 'var(--bg-input)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 'var(--radius-md)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                <div className="flex justify-between">
-                  <span>Operator</span>
-                  <span className="mono-inline" style={{ color: 'var(--text)' }}>
-                    {shortAddr(selectedNode!.operatorAddress, 12, 8)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Balance</span>
-                  <span style={{ color: 'var(--text)' }}>
-                    {fmtDVPN(selectedNode!.balanceDVPN)} tDVPN
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Status</span>
-                  <span style={{ color: 'var(--text)' }}>{selectedNode!.status}</span>
-                </div>
-              </div>
-              <button
-                className="btn btn-primary w-full"
-                onClick={() => navigate({ name: 'node-details', id: selectedNode!.id })}
-              >
-                <MIcon name="open_in_new" size={14} />
-                Open node · withdraw rewards
+            </div>
+            <div className="wl-actions">
+              {scope ? (
+                <button className="btn btn-primary" disabled={!withdrawal || withdrawal.locked || withdrawal.available < 0.000001} onClick={withdrawal?.onWithdraw}><MIcon name="payments" size={16}/>{t('Withdraw')}</button>
+              ) : node ? (
+                <button className="btn btn-primary" onClick={() => navigate({ name: 'node-details', id: node.id })}>
+                  <MIcon name="dns" size={16} />{t('Open node')}
+                </button>
+              ) : (
+                <button className="btn btn-primary" disabled={!address} onClick={() => { setTransferTitle(t('Send funds')); setPanel('send'); }}>
+                  <MIcon name="north_east" size={16} />{t('Send')}
+                </button>
+              )}
+              <button className="btn btn-secondary" disabled={!address} onClick={() => setPanel('receive')}>
+                <MIcon name="south_west" size={16} />{t('Receive')}
               </button>
             </div>
-          ) : (
-          <div className="card-body flex flex-col gap-2.5">
-            <div>
-              <div className="field-label">Recipient address</div>
-              <input
-                value={toAddr}
-                onChange={(e) => setToAddr(e.target.value)}
-                placeholder="Solana address (base58)"
-                className="field-input mono-inline text-xs"
-                aria-invalid={!!addrError}
-              />
-              {addrError && (
-                <div
-                  className="text-[11px] mt-1"
-                  style={{ color: 'var(--red)' }}
-                >
-                  {addrError}
-                </div>
-              )}
-            </div>
+          </footer>
+        </section>
 
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <div className="field-label flex items-center justify-between">
-                  Amount (tDVPN)
-                  <button type="button" className="btn btn-ghost text-[10px] px-1 py-0" onClick={() => setAmount(String(balance))} title="All tDVPN (the fee is paid in SOL)">
-                    Max
-                  </button>
-                </div>
-                <input
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  type="number"
-                  step="0.000001"
-                  min="0"
-                  placeholder="0.00"
-                  className="field-input"
-                  aria-invalid={!!amountError}
-                />
-                {amountError && (
-                  <div
-                    className="text-[11px] mt-1"
-                    style={{ color: 'var(--red)' }}
-                  >
-                    {amountError}
-                  </div>
-                )}
-              </div>
-              <div>
-                <div className="field-label flex items-center justify-between">
-                  SOL (optional)
-                  <button
-                    type="button"
-                    className="btn btn-ghost text-[10px] px-1 py-0"
-                    onClick={() => setSolAmount(String(maxSendableSol(solBalance, amountNum > 0)))}
-                    title="All SOL minus what the wallet must keep for the fee and rent"
-                  >
-                    Max
-                  </button>
-                </div>
-                <input
-                  value={solAmount}
-                  onChange={(e) => setSolAmount(e.target.value)}
-                  type="number"
-                  step="0.0001"
-                  min="0"
-                  placeholder="0.00"
-                  className="field-input"
-                  aria-invalid={!!solError}
-                />
-                {solError && (
-                  <div className="text-[11px] mt-1" style={{ color: 'var(--red)' }}>
-                    {solError}
-                  </div>
-                )}
-              </div>
-              <div>
-                <div className="field-label">Memo (optional)</div>
-                <input
-                  value={memo}
-                  onChange={(e) => setMemo(e.target.value)}
-                  className="field-input"
-                  placeholder=""
-                />
-              </div>
-            </div>
-
-            <div
-              className="px-3 py-2.5 text-xs flex flex-col gap-1"
-              style={{
-                background: 'var(--bg-input)',
-                border: '1px solid var(--border)',
-                borderRadius: 'var(--radius-md)',
-              }}
-            >
-              <div
-                className="flex items-center justify-between"
-                style={{ color: 'var(--text-muted)' }}
-              >
-                <span>Network fee</span>
-                <span>≈ 0.000005 SOL (paid in SOL, not tDVPN)</span>
-              </div>
-              <div
-                className="flex items-center justify-between"
-                style={{ color: 'var(--text)' }}
-              >
-                <span className="font-medium">Source balance</span>
-                <span className="font-semibold">
-                  {fmtDVPN(wallet?.balanceDVPN ?? 0)} tDVPN · {solBalance.toFixed(4)} SOL
-                </span>
-              </div>
-            </div>
-
-            {result && (
-              <div
-                className={`callout ${result.ok ? 'callout-success' : 'callout-danger'}`}
-              >
-                {result.ok ? (
-                  <>
-                    Sent · slot {result.height} · tx{' '}
-                    <span className="mono-inline">{result.txHash?.slice(0, 20)}…</span>
-                  </>
-                ) : (
-                  <>
-                    {result.errorCode ? `[${result.errorCode}] ` : ''}
-                    {result.error}
-                  </>
-                )}
-              </div>
-            )}
-
-            <button
-              className="btn btn-primary w-full"
-              onClick={send}
-              disabled={!canSend}
-            >
-              {busy ? 'Broadcasting…' : 'Send transaction'}
-              <MIcon name="arrow_forward" size={14} />
-            </button>
-          </div>
-          )}
-        </div>
+        <section className="card wl-assets">
+          <header className="wl-panel-head"><h2>{t('Assets')}</h2><span>{t('Balance')}</span></header>
+          <WalletAssetRow name="Sentinel" ticker="tDVPN" value={balance === undefined ? '—' : fmtSpendable(balance)} />
+          <WalletAssetRow name="Solana" ticker="SOL" value={feeBalance} />
+          {scope ? (
+            <WalletAssetRow name={t('Revenue (unwithdrawn)')} ticker="tDVPN"
+              value={revenue == null ? '—' : figure.format(revenue) + (cachedRevenue ? ' *' : '')}
+              detail={cachedRevenue ? t('Solana could not be read, last known value') : undefined} />
+          ) : node ? <p className="wl-asset-note"><MIcon name="lock" size={15} />{t('Manage withdrawals from the node’s details.')}</p> :
+            <button className="wl-fleet" onClick={() => navigate({ name: 'nodes' })}>
+              <MIcon name="dns" size={16} /><span>{payingNodes === 1 ? t('To withdraw from {nodes} node', { nodes: payingNodes }) : t('To withdraw from {nodes} nodes', { nodes: payingNodes })}</span>
+              <strong title={revenueRemembered ? t('Solana could not be read, last known value') : totalUnread}>{totalNodeBalance} tDVPN{revenueRemembered ? ' *' : ''}</strong><MIcon name="chevron_right" size={16} />
+            </button>}
+        </section>
       </div>
 
-      <TestEscrowCard />
+      {!node && !scope && <TestEscrowCard />}
+      <WalletHistory nodeId={scope?.id ?? node?.id} unavailable={unavailable || (!node && !wallet?.address)} />
 
-      <div className="card flex flex-col">
-        <div className="card-header">
-          <div className="card-title">Wallet activity</div>
-          <span className="mono-tag">{walletHistory.length} events</span>
+      {panel === 'receive' && address && <WalletDialog title={t('Receive funds')} busy={false} dismiss={() => setPanel(null)}>
+        <div className="wl-receive">
+          <p>{t('Send SOL or tDVPN to this address on Solana devnet.')}</p>
+          <div className="wl-qr"><QRCode key={address} value={address} size={160} /></div>
+          <h3>{node?.moniker || t('App wallet')}</h3>
+          <p className="wl-full-address">{address}</p>
+          <CopyAddress address={address} />
         </div>
-        {walletHistory.length === 0 ? (
-          <div className="card-body">
-            <div className="empty-state">
-              <MIcon name="inbox" size={28} />
-              <div className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                No wallet transactions recorded yet.
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div>
-            {walletHistory.slice(0, 100).map((e, idx) => {
-              const Icon = KIND_ICON[e.kind];
-              return (
-                <div
-                  key={e.id}
-                  className="flex items-center gap-3 px-[22px] py-3"
-                  style={{
-                    borderTop: idx === 0 ? 'none' : '1px solid var(--border)',
-                  }}
-                >
-                  <div
-                    className="h-8 w-8 rounded-full grid place-items-center flex-shrink-0"
-                    style={{
-                      background: 'color-mix(in srgb, var(--accent) 15%, transparent)',
-                      color: 'var(--accent)',
-                    }}
-                  >
-                    <Icon size={16} weight="regular" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div
-                      className="text-sm font-medium truncate"
-                      style={{ color: 'var(--text)' }}
-                      title={e.title}
-                    >
-                      {e.title}
-                    </div>
-                    <div
-                      className="text-[11px] truncate mono-inline"
-                      style={{ color: 'var(--text-dim)' }}
-                    >
-                      {e.subtitle || (e.txHash ? `tx ${e.txHash.slice(0, 20)}…` : '')}
-                    </div>
-                  </div>
-                  {e.amountDVPN !== undefined && (
-                    <div
-                      className="text-sm font-semibold"
-                      style={{
-                        color:
-                          e.amountDVPN > 0 ? 'var(--green)' : 'var(--text)',
-                      }}
-                    >
-                      {e.amountDVPN > 0 ? '+' : ''}
-                      {fmtDVPN(e.amountDVPN)} tDVPN
-                    </div>
-                  )}
-                  <div
-                    className="text-[10px] whitespace-nowrap"
-                    style={{ color: 'var(--text-dim)' }}
-                  >
-                    {relativeTime(e.timestamp)}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+      </WalletDialog>}
+      {panel === 'phrase' && hasPhrase && <WalletDialog title={t('Recovery phrase')} busy={false} dismiss={() => setPanel(null)}>
+        <WalletPhrase onDone={() => setPanel(null)} />
+      </WalletDialog>}
+      {panel === 'send' && !node && wallet?.address && <WalletDialog title={transferTitle} busy={sending} dismiss={() => setPanel(null)}>
+        <WalletTransfer wallet={wallet} onBusy={setSending} onTitle={setTransferTitle} onDone={() => setPanel(null)} />
+      </WalletDialog>}
     </div>
   );
 }

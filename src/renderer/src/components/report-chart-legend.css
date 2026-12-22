@@ -1,0 +1,61 @@
+/* ─── Figures above a chart ─── */
+.report-chart-legend { container: report-legend / inline-size; flex: none; min-inline-size: 0; }
+.report-legend-rows {
+  display: grid;
+  grid-template: auto auto auto / minmax(0, 1fr) auto;
+  column-gap: 16px;
+}
+.report-legend-rows > .er-chart-summary {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  grid-auto-flow: column;
+  gap: 0 12px;
+}
+.report-legend-series { grid-auto-columns: minmax(0, 110px); }
+.report-legend-series .node-name-label {
+  flex: 1 1 0;
+  contain: inline-size;
+}
+.report-legend-statistics { grid-auto-columns: minmax(0, auto); }
+.report-legend-rows .er-chart-summary > div {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  align-items: start;
+  row-gap: 0;
+}
+.report-legend-rows .er-chart-summary dt {
+  align-self: end;
+  align-items: start;
+  gap: 4px;
+  line-height: 14px;
+  overflow-wrap: anywhere;
+}
+.report-legend-rows .er-chart-summary dd {
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+}
+.report-legend-rows .er-chart-summary dd small { color: var(--text-dim); font-size: 11px; font-weight: 400; }
+.report-legend-value { margin-block-start: 2px; }
+.report-legend-detail { line-height: 14px; }
+.report-legend-statistics > div:last-child { text-align: end; }
+.report-legend-statistics > div:last-child dt { justify-content: end; }
+.report-legend-rows [data-swatch] dd { padding-inline-start: 10px; }
+.report-legend-rows .er-chart-summary dt i {
+  flex: none;
+  inline-size: 6px;
+  block-size: 6px;
+  margin-block-start: 4px;
+  border-radius: 50%;
+  background: var(--legend-color);
+}
+/* No room for both on one line: the average and the best period get their own, still at the far end. */
+@container report-legend (max-width: 500px) {
+  .report-legend-rows { grid-template: none / minmax(0, 1fr); }
+  .report-legend-statistics { justify-content: end; margin-block-start: 8px; }
+}

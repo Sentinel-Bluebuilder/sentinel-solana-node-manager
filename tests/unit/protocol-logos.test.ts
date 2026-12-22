@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ROOT = join(__dirname, '..', '..');
-const SCREEN = join(ROOT, 'src', 'renderer', 'src', 'screens', 'DeployLocal.tsx');
+const SCREEN = join(ROOT, 'src', 'renderer', 'src', 'components', 'DeploymentForm.tsx');
 const PUBLIC_DIR = join(ROOT, 'src', 'renderer', 'public');
 
 function protocolRows(): Array<{ id: string; logo: string | null }> {

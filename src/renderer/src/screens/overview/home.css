@@ -1,0 +1,973 @@
+/*
+ * Homepage. Follows the Sentinel Design Standard v1.3 (Desktop/sentinel-design-standard):
+ * - Outfit only, thin: heading and body 400; labels, titles, buttons, badges 500; figures 300
+ * - capitals only on labels, badges and the page heading; labels and badges 0.06em, heading 0.04em
+ * - nothing under 11 px; spacing 4-8-12-16-20-24-32, 16 between blocks; tokens only
+ * - card radius 12, header 56 (12 / 20), body 20; button 36 / small 28, radius 8; notice radius 10
+ * - figures in one hairline-split strip, never a card each
+ */
+
+/* The page fills the window: the hero takes the spare height, the figures strip keeps its own. */
+.hz-page {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-rows: minmax(212px, 1fr) auto;
+  gap: 16px;
+  min-height: 0;
+}
+@media (max-height: 680px) {
+  .hz-page { grid-template-rows: minmax(188px, 1fr) auto; gap: 10px; }
+}
+/* One three-column grid: a figure per column, nodes under the first two, activity under the third. */
+.hz-lower {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+/* A list that fills its card and is counted to fit, never cut. */
+.hz-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.hz-nodes {
+  grid-column: span 2;
+}
+
+/* No card entrance of its own (screen audit 2026-12-16): the page already fades in (`.page-transition`, 220 ms).
+   A second staggered 400 ms fade with fill `both` kept every card invisible during its delay, so Overview read as
+   an empty page for ~0.6 s after each load. One entrance per page change; content is never hidden behind a delay. */
+.hz-in {
+  animation: none;
+}
+@keyframes hz-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* ─── Type roles ─── */
+.hz-label {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.hz-th-link { text-align: end; }
+.hz-th-link:hover { color: var(--text); text-decoration: underline; }
+.hz-figure {
+  margin: 4px 0 0;
+  font-size: 28px;
+  font-weight: 300;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.hz-caption {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.hz-text {
+  font-size: 13px;
+  color: var(--text);
+}
+.hz-num {
+  font-size: 13px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.hz-arrow {
+  color: var(--text-dim);
+  transition: transform 150ms ease-out, color 150ms ease-out;
+}
+
+/* ─── Tones: pass, fail, warning, accent, neutral ─── */
+.hz-green {
+  --tone: var(--green);
+  --tone-dim: var(--green-dim);
+}
+.hz-red {
+  --tone: var(--red);
+  --tone-dim: var(--red-dim);
+}
+.hz-yellow {
+  --tone: var(--yellow);
+  --tone-dim: var(--yellow-dim);
+}
+.hz-blue {
+  --tone: var(--accent-bright);
+  --tone-dim: var(--accent-dim);
+}
+.hz-neutral {
+  --tone: var(--text-dim);
+  --tone-dim: var(--bg-input);
+}
+
+.hz-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--tone-dim);
+  background: var(--tone-dim);
+  color: var(--tone);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.hz-badge.hz-neutral {
+  border-color: var(--border);
+}
+.hz-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--tone);
+}
+
+/* ─── Buttons ─── */
+.hz-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, box-shadow 150ms ease-out;
+}
+.hz-btn:active {
+  transform: translateY(1px);
+}
+.hz-btn-ghost {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--text);
+}
+.hz-btn-ghost:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border-hover);
+}
+.hz-btn-sm {
+  min-height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.hz-refresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: none;
+  background: none;
+  font-size: 12px;
+  color: var(--tone, var(--text-dim));
+  cursor: pointer;
+  transition: color 150ms ease-out;
+}
+.hz-refresh:hover {
+  color: var(--text);
+}
+
+/* ─── Hero ─── */
+/* The hero itself does not clip, so the deploy menu can open past its edge; the art layer clips. */
+.hz-hero {
+  --globe-size: min(60cqw, 177cqh);
+  container-type: size;
+  position: relative;
+  z-index: 2;
+  min-height: 0;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: radial-gradient(80% 120% at 80% 70%, var(--accent-glow), transparent 62%), var(--bg-card-solid);
+  user-select: none;
+}
+.hz-art {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.hz-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.5;
+  background-image:
+    linear-gradient(var(--border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--border) 1px, transparent 1px);
+  background-size: 48px 48px;
+  -webkit-mask-image: radial-gradient(70% 90% at 75% 60%, #000, transparent 75%);
+  mask-image: radial-gradient(70% 90% at 75% 60%, #000, transparent 75%);
+}
+.hz-halo {
+  position: absolute;
+  inset-inline-end: 4%;
+  top: 12%;
+  width: min(50cqw, 145cqh);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  pointer-events: none;
+  background: radial-gradient(closest-side, var(--accent-glow), transparent 72%);
+  filter: blur(16px);
+}
+.hz-globe {
+  position: absolute;
+  /* The disc fills the middle 80% of this square. */
+  inset-inline-end: -4%;
+  top: 2%;
+  width: var(--globe-size);
+}
+.hz-fade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--bg-card-solid) 0%, color-mix(in srgb, var(--bg-card-solid) 80%, transparent) 32%, transparent 62%);
+}
+.hz-hero-body {
+  position: relative;
+  height: 100%;
+  max-width: 60%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: clamp(12px, 7cqh, 24px);
+  padding: 20px clamp(20px, 2.6vw, 32px);
+  pointer-events: none;
+}
+.hz-hero-body > * {
+  pointer-events: auto;
+}
+.hz-hero-body .page-heading-divider {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  padding-block-end: 10px;
+}
+/* Hero heading: plain white, thin (300), in the case it is written (owner: not all capitals). No fill, no glow, no label above. */
+h1.hz-title {
+  margin: 0;
+  font-size: clamp(25px, min(3.65cqw, 12.5cqh), 39px);
+  font-weight: 200 !important;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+  text-transform: none;
+  color: var(--text);
+}
+/* Each half of the heading on its own line, so the break never falls mid-phrase. */
+.hz-title > span {
+  display: block;
+  text-wrap: pretty;
+}
+.hz-lead {
+  margin: 12px 0 0;
+  max-width: 520px;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-dim);
+}
+/* Notice: tinted status box, radius 10, padding 12 / 14, 20 icon, title in the status colour. */
+.hz-callout {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 500px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--tone) 35%, transparent);
+  background: var(--tone-dim);
+  text-align: start;
+  cursor: pointer;
+  transition: border-color 150ms ease-out;
+}
+.hz-callout:hover {
+  border-color: var(--tone);
+}
+.hz-callout-icon {
+  flex-shrink: 0;
+  color: var(--tone);
+}
+.hz-callout-title {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--tone);
+}
+.hz-callout .hz-caption {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--text);
+  opacity: 0.72;
+}
+.hz-callout-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+.hz-callout:hover .hz-arrow {
+  transform: translateX(4px);
+  color: var(--tone);
+}
+
+/* Split button: deploy here, or pick another method from the menu. */
+.hz-split {
+  position: relative;
+  display: inline-flex;
+  align-self: flex-start;
+  border-radius: 100px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--border-strong), var(--shadow-sm);
+}
+.hz-split-main {
+  padding-inline: 19px 14px;
+  min-height: 40px;
+  border-radius: 0;
+  border-start-start-radius: 100px;
+  border-end-start-radius: 100px;
+  color: var(--text);
+}
+.hz-split-more {
+  position: relative;
+  width: 38px;
+  padding: 0;
+  border-radius: 0;
+  border-start-end-radius: 100px;
+  border-end-end-radius: 100px;
+  color: var(--text);
+}
+.hz-split-more::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  height: 16px;
+  border-inline-start: 1px solid var(--border-strong);
+}
+.hz-split > button:is(:hover, .is-open) {
+  background-color: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.hz-split-more .material-symbols-outlined {
+  transition: transform 150ms ease-out;
+}
+.hz-split-more.is-open .material-symbols-outlined {
+  transform: rotate(180deg);
+}
+
+.hz-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  inset-inline-start: 0;
+  z-index: 30;
+  width: 288px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--border-hover);
+  background: var(--bg-card-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-md);
+  animation: hz-pop 150ms ease-out both;
+}
+@keyframes hz-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+.hz-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 9px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+.hz-menu-item:hover,
+.hz-menu-item:focus-visible {
+  background: var(--accent-dim);
+  outline: none;
+}
+.hz-menu-item + .hz-menu-item { margin-top: 2px; }
+.hz-menu-item .hz-tile-icon { border-radius: 50%; width: 32px; height: 32px; }
+.hz-menu-item .hz-caption { margin-top: 2px; line-height: 1.35; }
+
+/* Network read-out, bottom right over the globe. */
+.hz-netchip {
+  position: absolute;
+  inset-inline-end: 28px;
+  bottom: 14px;
+  color: #fff;
+  text-shadow: 0 1px 3px #061327;
+}
+.hz-country-count { color: inherit; font: inherit; cursor: pointer; background: transparent; border: 0; padding: 0; }
+.hz-country-count:hover, .hz-country-count:focus-visible { text-decoration: underline; }
+.hz-country-dialog { width: min(480px, 94vw); max-height: 75vh; overflow: auto; }
+.hz-country-dialog .card-header { display: flex; align-items: center; justify-content: space-between; }
+.hz-country-dialog :is(td, th) { text-align: center; }
+.hz-country-dialog table { table-layout: fixed; }
+/* The caption can cross the globe's edge onto the light background. */
+html[data-theme='light'] .hz-netchip {
+  mix-blend-mode: difference;
+  text-shadow: none;
+}
+.hz-hero:has(.hz-netchip) .hz-globe::after {
+  --caption-edge: min(98cqh, 68%);
+  content: '';
+  position: absolute;
+  inset: 0;
+  clip-path: circle(40%);
+  background: linear-gradient(transparent calc(var(--caption-edge) - 68px), rgba(6, 19, 39, 0.76) var(--caption-edge));
+  pointer-events: none;
+}
+.hz-net-figs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  line-height: 16px;
+}
+.hz-net-figs > div {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+}
+.hz-net-figs > div + div {
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.22);
+}
+.hz-net-figs dt {
+  font-size: 12px;
+  opacity: 0.8;
+}
+.hz-net-figs dd {
+  order: -1;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A short hero drops the lead so the pitch and actions never run past the panel. */
+@container (max-height: 236px) {
+  .hz-lead {
+    display: none;
+  }
+}
+
+/* ─── Key figures: one hairline-split strip on the page's three columns ─── */
+.hz-strip {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card-surface);
+  backdrop-filter: blur(12px);
+}
+.hz-kpi {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 16px 20px;
+  text-align: center;
+}
+/* The hairline sits in the middle of the 16 px gutter, so each figure lines up with the card below. */
+.hz-kpi + .hz-kpi::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -8px;
+  top: 16px;
+  bottom: 16px;
+  width: 1px;
+  background: var(--border);
+}
+.hz-kpi .hz-figure {
+  margin: 0;
+}
+/* A figure that opens its page (Earned → Earnings). */
+.hz-kpi-link {
+  border-radius: 12px;
+  transition: background-color 150ms ease-out;
+}
+.hz-kpi-link:hover {
+  background: var(--bg-card-hover);
+}
+/* A unit after a label keeps its own case (tDVPN). */
+.hz-unit {
+  text-transform: none;
+  letter-spacing: 0;
+}
+.hz-note {
+  color: var(--tone);
+}
+/* ─── Nodes table ─── */
+.hz-table {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.hz-tr {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) 16px;
+  align-items: center;
+  gap: 16px;
+}
+/* Table head on the input tint, rows on the same grid, one 16 px gutter, padding 12 / 20. */
+.hz-th {
+  min-height: 36px;
+  padding: 0 20px;
+  background: var(--bg-input);
+  border-bottom: 1px solid var(--border);
+}
+/* A narrow nodes card drops the traffic column so the node name keeps its room. */
+.hz-nodes {
+  container-type: inline-size;
+}
+@container (max-width: 600px) {
+  .hz-tr {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) 16px;
+  }
+  .hz-c-traffic {
+    display: none;
+  }
+}
+.hz-tr > * { min-width: 0; text-align: center; }
+.hz-tr .hz-caption { justify-content: center; }
+.hz-tbody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.hz-tbody > .hz-row {
+  display: grid;
+  gap: 16px;
+  min-height: 60px;
+  padding: 12px 20px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--border);
+}
+/* Card footer, pinned to the bottom edge. */
+.hz-card-f {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: auto;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-input);
+}
+.hz-node-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text);
+}
+/* A value that does not apply (node offline): a quiet dash. */
+.hz-none {
+  color: var(--text-muted);
+}
+/* Square icon button, small (28), for card headers. */
+.hz-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out;
+}
+.hz-icon-btn:hover {
+  background: var(--bg-card-hover);
+  border-color: var(--border-hover);
+  color: var(--text);
+}
+.hz-icon-btn:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+.hz-add-icon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  color: var(--text-dim);
+  border: 1px dashed var(--border-hover);
+}
+.hz-first {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 20px;
+}
+
+/* ─── Cards ─── */
+.hz-card,
+.hz-tile {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card-surface);
+  backdrop-filter: blur(12px);
+  transition: border-color 150ms ease-out, background-color 150ms ease-out;
+}
+.hz-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.hz-card:hover,
+.hz-tile:hover {
+  border-color: var(--border-hover);
+}
+.hz-card-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.hz-card-title {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+.hz-card-b {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  min-height: 0;
+}
+.hz-foot {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.hz-bar {
+  height: 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--bg-input);
+}
+.hz-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
+  transform-origin: left;
+  /* 700 ms grow + width tween exceeded the 300 ms UI norm and re-laid out on each update; one short grow on mount. */
+  animation: hz-grow 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+@keyframes hz-grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.hz-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 150ms ease-out;
+}
+.hz-row:hover {
+  background: var(--bg-card-hover);
+}
+.hz-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.hz-line.hz-yellow > * {
+  color: var(--yellow);
+}
+.hz-event {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+.hz-event:first-child {
+  border-top: none;
+}
+
+/* ─── Deploy tiles ─── */
+.hz-tile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  text-align: start;
+  cursor: pointer;
+}
+.hz-tile:hover {
+  background: var(--bg-card-hover);
+}
+.hz-tile-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  flex-shrink: 0;
+  color: var(--accent-bright);
+  background: var(--accent-dim);
+}
+.hz-row:hover .hz-arrow,
+.hz-tile:hover .hz-arrow {
+  transform: translateX(4px);
+  color: var(--accent-bright);
+}
+
+.hz-btn:focus-visible,
+.hz-callout:focus-visible,
+.hz-row:focus-visible,
+.hz-tile:focus-visible,
+.hz-refresh:focus-visible {
+  outline: 2px solid var(--accent-bright);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hz-in,
+  .hz-bar > i {
+    animation: none;
+  }
+}
+
+/* Keep destination choices on one shared grid, with funding shown once below. */
+.hz-deploy-card {
+  grid-column: span 2;
+  container-type: inline-size;
+  --deploy-inset: clamp(12px, 2.8cqi, 20px);
+}
+.hz-deploy-heading {
+  padding: 16px var(--deploy-inset) 12px;
+}
+.hz-deploy-heading h2 {
+  font-size: 18px;
+  line-height: 1.25;
+  letter-spacing: -.025em;
+}
+.hz-methods {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 var(--deploy-inset) 16px;
+  flex: 1 1 auto;
+}
+.hz-method {
+  position: relative;
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 2px;
+  padding: 12px clamp(12px, 2cqi, 16px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+  text-align: start;
+  color: var(--text);
+  transition: background-color 150ms, border-color 150ms;
+}
+.hz-method:hover, .hz-method:focus-visible {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  border-color: var(--border-strong);
+}
+.hz-method:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.hz-method-art {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center start;
+  width: 64px;
+  height: 38px;
+  margin-bottom: 6px;
+}
+.hz-method-art::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: -2px; inset-inline: 10px 0;
+  background: radial-gradient(circle, var(--border-strong) 1px, transparent 1px) 0 0 / 5px 5px;
+  mask-image: radial-gradient(ellipse, black 10%, transparent 74%);
+}
+.hz-method-arrow {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+  color: var(--text-dim);
+}
+.hz-method:hover .hz-method-arrow, .hz-method:focus-visible .hz-method-arrow { color: var(--text); }
+.hz-method-title, .hz-method-desc { overflow-wrap: anywhere; }
+.hz-method-title { font-size: 15px; font-weight: 500; line-height: 1.35; }
+.hz-method-desc { font-size: 12px; line-height: 1.45; color: var(--text-dim); }
+.hz-funding-label, .hz-funding-amounts {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+}
+.hz-deploy-funding {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding: 9px var(--deploy-inset);
+  border-top: 1px solid var(--border);
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.hz-deploy-funding > span:first-child { margin-inline-end: auto; }
+.hz-deploy-asset { display: inline-flex; align-items: center; gap: 6px; color: var(--text); white-space: nowrap; }
+.hz-deploy-asset img { width: 14px; height: 14px; object-fit: contain; }
+@container (max-width: 420px) {
+  .hz-methods { grid-template-columns: minmax(0, 1fr); }
+  .hz-method {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto auto;
+    gap: 0 12px;
+    padding-block: 8px; padding-inline: 12px 36px;
+    align-items: center;
+  }
+  .hz-method-art { grid-column: 1; grid-row: 1 / 3; width: 40px; margin: 0; }
+  .hz-method-arrow { inset-block-start: 50%; transform: translateY(-50%); }
+  .hz-method-title, .hz-method-desc { grid-column: 2; max-width: none; }
+}
+/* Wallet */
+.hz-wallet-card {
+  container-type: inline-size;
+}
+.hz-wallet-id {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+.hz-wallet-id img {
+  flex: none;
+  object-fit: contain;
+}
+.hz-wallet-account {
+  display: grid;
+  min-width: 0;
+  line-height: 1.25;
+}
+.hz-wallet-account .hz-mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hz-wallet-balance {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  gap: 4px;
+  padding: 12px 16px;
+  text-align: center;
+  background: radial-gradient(ellipse at center, var(--accent-dim), transparent 74%);
+}
+.hz-wallet-amount,
+.hz-wallet-stats dd {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  font-weight: 300;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.hz-wallet-amount {
+  max-width: 100%;
+  font-size: clamp(24px, 10cqi, 36px);
+  letter-spacing: -0.025em;
+}
+.hz-wallet-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  text-align: center;
+}
+.hz-wallet-stats > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: center;
+  padding: 0 8px;
+  gap: 4px;
+}
+.hz-wallet-stats > div + div {
+  box-shadow: inset 1px 0 var(--border);
+}
+@container (max-width: 270px) {
+  .hz-wallet-card .hz-card-h { gap: 8px; padding-inline: 12px; flex-wrap: wrap; }
+  .hz-wallet-id { gap: 6px; }
+  .hz-wallet-card .hz-btn-sm { padding-inline: 8px; gap: 4px; }
+}
+.hz-wallet-stats dt {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.hz-wallet-stats dd {
+  margin: 0;
+  font-size: 20px;
+}
+.hz-wallet-stats .hz-wallet-low {
+  color: var(--red);
+}
+.hz-mono {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-dim);
+}

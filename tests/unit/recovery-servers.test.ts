@@ -5,7 +5,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest';
 // login, so its other nodes, or nodes found from the wallet on it, could never be reconnected, and
 // the per-node Reconnect link opened with nothing to select and the button disabled.
 
-let store: { nodes: unknown[]; discoveredNodes: unknown[] };
+const wallet = 'wallet-a';
+let store: { wallet: { address: string }; fundingScan: { wallet: string }; nodes: unknown[]; discoveredNodes: unknown[] };
 const withLogin = new Set<string>();
 
 vi.mock('electron', () => ({
@@ -15,7 +16,7 @@ vi.mock('electron', () => ({
 }));
 vi.mock('../../src/main/services/logger', () => ({ log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
 vi.mock('../../src/main/services/store', () => ({ readStore: async () => store, writeStore: async () => undefined }));
-vi.mock('../../src/main/services/host-keys', () => ({ listKnownHosts: async () => [{ host: '198.51.100.9', port: 22 }] }));
+vi.mock('../../src/main/services/ssh-vault', () => ({ listSavedLogins: async () => [{ host: '198.51.100.9', port: 22 }] }));
 vi.mock('../../src/main/services/node-manager', () => ({
   getSSH: (id: string) => (withLogin.has(id) ? { host: 'x', username: 'root' } : undefined),
   ensureNodePersisted: vi.fn(),
@@ -26,11 +27,13 @@ vi.mock('../../src/main/services/node-manager', () => ({
 
 const { recoveryServers } = await import('../../src/main/services/adopt');
 
-const node = (id: string, host: string, sshPort = 22) => ({ id, host, sshPort, target: 'remote', operatorAddress: `op-${id}` });
+const node = (id: string, host: string, sshPort = 22, owner = wallet) => ({
+  id, host, sshPort, target: 'remote', operatorAddress: `op-${id}`, keySource: { wallet: owner },
+});
 
 beforeEach(() => {
   withLogin.clear();
-  store = { nodes: [], discoveredNodes: [] };
+  store = { wallet: { address: wallet }, fundingScan: { wallet }, nodes: [], discoveredNodes: [] };
 });
 
 describe('recoveryServers', () => {
@@ -57,10 +60,20 @@ describe('recoveryServers', () => {
     expect(s).toMatchObject({ connected: true, listedWaiting: 0 });
   });
 
-  it('a known server with no nodes is offered but not connected; a custom SSH port is kept', async () => {
-    store.nodes = [node('c', '192.0.2.5', 2222)];
+  it('keeps two SSH ports on the same host separate', async () => {
+    store.nodes = [node('a', '192.0.2.5'), { ...node('b', '192.0.2.5', 2222), removalStage: 'stop' }];
+    withLogin.add('a');
+    const endpoints = (await recoveryServers()).filter(s => s.host === '192.0.2.5');
+    expect(endpoints).toHaveLength(2);
+    expect(endpoints).toContainEqual(expect.objectContaining({ port: 22, connected: true }));
+    expect(endpoints).toContainEqual(expect.objectContaining({ port: 2222, listedWaiting: 1, pendingRemoval: true }));
+  });
+
+  it('shows a saved server and keeps custom ports without listing a server of another wallet', async () => {
+    store.nodes = [node('c', '192.0.2.5', 2222), node('d', '192.0.2.6', 22, 'wallet-b')];
     const all = await recoveryServers();
     expect(all.find((x) => x.host === '198.51.100.9')).toMatchObject({ connected: false, listedWaiting: 0, discovered: 0 });
     expect(all.find((x) => x.host === '192.0.2.5')).toMatchObject({ port: 2222, listedWaiting: 1 });
+    expect(all.find((x) => x.host === '192.0.2.6')).toBeUndefined();
   });
 });

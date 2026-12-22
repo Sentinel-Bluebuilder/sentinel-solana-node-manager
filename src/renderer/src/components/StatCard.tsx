@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+
 interface Props {
   label: string;
   value: React.ReactNode;
@@ -18,13 +20,13 @@ export function StatCard({ label, value, caption, icon, accent = 'default', clas
   return (
     <div className={`stat-card text-center ${className}`}>
       <div className="flex items-center justify-center gap-2">
-        <div className="stat-label">{label}</div>
+        <div className="stat-label">{t(label)}</div>
         {icon && <div style={{ color: 'var(--text-dim)' }}>{icon}</div>}
       </div>
       <div className="stat-value text-center" style={{ color: valueColor }}>
         {value}
       </div>
-      {caption && <div className="stat-sub text-center">{caption}</div>}
+      {caption && <div className="stat-sub text-center">{typeof caption === 'string' ? t(caption) : caption}</div>}
     </div>
   );
 }

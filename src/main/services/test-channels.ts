@@ -1,11 +1,14 @@
 import { PublicKey } from '@solana/web3.js';
+import { readAccount } from './account-cache';
 import { MINT, PROGRAM_ID } from './chain';
+import { chainClockOffset, chainSecondsAsLocal } from './chain-read';
 import { ctl, ctlConfigToml, programParams, type TxResult } from './dvpnctl';
 import { camelKeys } from './ctl-json';
 import type { NodeRuntime } from './node-runtime';
 import { openWalletCtl } from './node-manager';
 import { appKeypair, tokenAccount } from './wallet';
 import { keypairToJson } from './keys';
+import { getSettings } from './settings';
 import { pickRPC } from './solana-client';
 import { readStore, writeStore } from './store';
 import { RESERVED_RUNTIME_HOME_IDS, shouldLogRepeat, sweepIsDue } from './validate';
@@ -58,10 +61,49 @@ export interface SweepResult {
   errors: string[];
 }
 
-export async function recordTestChannel(channel: string, node: string): Promise<void> {
+type Store = Awaited<ReturnType<typeof readStore>>;
+
+const ours = (s: Store, mark: string | undefined): boolean => Boolean(mark && mark === s.wallet?.address);
+
+/** Deposits of the wallet that is signed in. Another wallet's cannot be closed with this key: they wait for it. */
+const ownChannels = (s: Store): NonNullable<Store['testChannels']> => (s.testChannels ?? []).filter((c) => ours(s, c.wallet));
+
+function pendingRefunds(s: Store, wallet: string): Record<string, number | null> {
+  return {
+    ...(s.testChannelRefundPending && s.testChannelRefundWallet === wallet ? { legacy: null } : {}),
+    ...(s.testChannelRefunds?.[wallet] ?? {}),
+  };
+}
+
+function refundTotal(refunds: Record<string, number | null>): number | null {
+  let total = 0;
+  for (const amount of Object.values(refunds)) {
+    if (amount === null || !Number.isSafeInteger(amount) || amount < 0) return null;
+    total += amount;
+  }
+  return Number.isSafeInteger(total) ? total : null;
+}
+
+async function savePendingRefunds(wallet: string, refunds: Record<string, number | null>): Promise<void> {
+  const s = await readStore();
+  const next = { ...s.testChannelRefunds };
+  if (Object.keys(refunds).length) next[wallet] = { ...refunds };
+  else delete next[wallet];
+  s.testChannelRefunds = next;
+  if (s.testChannelRefundWallet === wallet) {
+    s.testChannelRefundPending = false;
+    delete s.testChannelRefundWallet;
+  }
+  await writeStore(s);
+}
+
+export async function recordTestChannel(channel: string, node: string, wallet: string): Promise<void> {
   const s = await readStore();
   s.testChannels = s.testChannels ?? [];
-  if (!s.testChannels.some((c) => c.channel === channel)) s.testChannels.push({ channel, node, openedAt: new Date().toISOString() });
+  const previous = s.testChannels.find((c) => c.channel === channel);
+  if (previous && previous.wallet === wallet) return;
+  if (previous) previous.wallet = wallet;
+  else s.testChannels.push({ channel, node, wallet, openedAt: new Date().toISOString() });
   await writeStore(s);
 }
 
@@ -71,8 +113,7 @@ export async function recordTestChannel(channel: string, node: string): Promise<
  * while `session start` still failed (RPC 429, daemon error) is recorded too; its
  * escrow would otherwise never come back.
  */
-export async function walletChannelsTo(node: string, imageTag?: string): Promise<Set<string>> {
-  const owner = (await appKeypair()).publicKey.toBase58();
+export async function walletChannelsTo(node: string, owner: string, imageTag?: string): Promise<Set<string>> {
   const rt = await openWalletCtl(CHANNEL_LIST_ID, imageTag); // local Docker, else a connected server (fix A)
   try {
     await rt.prepare();
@@ -102,56 +143,102 @@ async function userBalance(rt: NodeRuntime, owner: string): Promise<number> {
   }
 }
 
-export async function sweepTestChannels(opts: { dryRun?: boolean } = {}): Promise<SweepResult> {
+/** Read fresh, never from the cache. Unsure counts as "still there": the channel is looked at again next time. */
+async function channelGone(channel: string): Promise<boolean> {
+  try {
+    return !(await readAccount(channel)).info;
+  } catch (err) {
+    log.debug('test channel not read; kept for the next sweep', { channel, err: (err as Error).message });
+    return false;
+  }
+}
+
+let sweepQueue: Promise<unknown> = Promise.resolve();
+
+/**
+ * One sweep at a time. The command and the app's own sweep used to run side by side: both sent a
+ * close for the same channels, and the slower one reported errors for money that had come back
+ * (Mac, 2026-12-13). A second caller now waits and then works on what is left.
+ */
+export function sweepTestChannels(opts: { dryRun?: boolean } = {}): Promise<SweepResult> {
+  const requestedWallet = readStore().then((store) => store.wallet);
+  const run = sweepQueue.then(async () => {
+    const wallet = await requestedWallet;
+    if (!wallet?.address) throw new Error('No wallet yet.');
+    if ((await readStore()).wallet !== wallet) throw new Error('The connected wallet changed. Check the wallet and try again.');
+    return sweepNow(opts, wallet.address);
+  });
+  // The caller of a failed sweep gets its error from `run`; the next one in line must still start.
+  sweepQueue = run.catch((err: unknown) => log.debug('test channel sweep failed, next may start', { err: (err as Error).message }));
+  return run;
+}
+
+async function sweepNow(opts: { dryRun?: boolean }, owner: string): Promise<SweepResult> {
   const dryRun = !!opts.dryRun;
   const out: SweepResult = { dryRun, startedClose: [], closed: [], pending: [], withdrawnBase: 0, userBalanceBase: 0, errors: [] };
   const store = await readStore();
-  const tracked = store.testChannels ?? [];
-  const refundPendingBefore = !!store.testChannelRefundPending;
-  const wallet = await appKeypair();
-  const owner = wallet.publicKey.toBase58();
+  const tracked = (store.testChannels ?? []).filter((channel) => channel.wallet === owner);
+  const refunds = pendingRefunds(store, owner);
+  const wallet = await appKeypair(owner);
   const rt = await openWalletCtl(WALLET_CTL_ID); // local Docker, else a connected server (fix A)
   try {
     await rt.prepare();
     await rt.writeFile('ctl/keys/owner.json', keypairToJson(wallet), 0o600);
-    await rt.writeFile('ctl/config.toml', ctlConfigToml(await pickRPC()), 0o600);
+    await rt.writeFile('ctl/config.toml', ctlConfigToml(await pickRPC(), undefined, (await getSettings()).priorityFeeMicroLamports), 0o600);
     const params = await programParams(rt);
     // camelKeys: newer dvpnctl prints snake_case keys (see ctl-json.ts).
     const live = (await ctl<Array<{ address: string; value: unknown }>>(rt, ['channel', 'search', '--owner', owner], 'listing channels')).map(
       (r) => ({ address: r.address, value: camelKeys(r.value) as RawChannel }),
     );
-    const byAddr = new Map(live.map((c) => [c.address, c.value]));
-    const now = Math.floor(Date.now() / 1000);
+    const byAddr = new Map(live.filter((c) => c.value.owner === owner).map((c) => [c.address, c.value]));
+    // The grace runs on the chain's clock; the times kept are on this computer's, for sweepIsDue (round 3).
+    const offset = await chainClockOffset({ maxAgeMs: 10 * 60_000 });
+    const now = Math.floor((Date.now() + offset) / 1000);
     const keep: typeof tracked = [];
-    let closeMayHaveLanded = false;
+    const unconfirmedCloses = new Set<string>();
+    let hasUnattributedBalance: boolean | undefined;
 
     for (const t of tracked) {
       const v = byAddr.get(t.channel);
       if (!v) {
-        // Account gone: already closed by an earlier sweep.
-        if (dryRun) keep.push(t);
+        // Not in the search answer. Gone only when the account itself is gone: a search served by a server that is
+        // behind misses a channel opened seconds ago (this sweep runs right after each test), and a channel dropped
+        // from this list never gets its escrow back.
+        if (dryRun || !(await channelGone(t.channel))) keep.push(t);
         continue;
       }
       try {
         if (v.status === 0 && v.mode === 0) {
           if (!dryRun) await ctl<TxResult>(rt, ['channel', 'start-close-channel', '--channel', t.channel], 'start-closing a test channel');
           out.startedClose.push(t.channel);
-          out.pending.push({ channel: t.channel, maturesAt: new Date((now + params.channelCloseGraceSeconds) * 1000).toISOString() });
-          keep.push(dryRun ? t : { ...t, closeMaturesAt: new Date((now + params.channelCloseGraceSeconds) * 1000).toISOString() });
+          out.pending.push({ channel: t.channel, maturesAt: chainSecondsAsLocal(now + params.channelCloseGraceSeconds, offset) });
+          keep.push(dryRun ? t : { ...t, closeMaturesAt: chainSecondsAsLocal(now + params.channelCloseGraceSeconds, offset) });
           if (!dryRun) await gap();
         } else if (v.status === 1) {
           const ready = v.closeStartedAt + params.channelCloseGraceSeconds;
           if (now < ready) {
-            out.pending.push({ channel: t.channel, maturesAt: new Date(ready * 1000).toISOString() });
-            keep.push({ ...t, closeMaturesAt: new Date(ready * 1000).toISOString() });
+            out.pending.push({ channel: t.channel, maturesAt: chainSecondsAsLocal(ready, offset) });
+            keep.push({ ...t, closeMaturesAt: chainSecondsAsLocal(ready, offset) });
             continue;
           }
           if (!dryRun) {
+            if (!(t.channel in refunds)) {
+              if (hasUnattributedBalance === undefined) {
+                const previous = await userBalance(rt, owner).catch(() => undefined);
+                hasUnattributedBalance = previous === undefined || previous !== refundTotal(refunds);
+              }
+              const credit = v.escrow - v.redeemed;
+              refunds[t.channel] = !hasUnattributedBalance && Number.isSafeInteger(credit) && credit >= 0 ? credit : null;
+              // A close can land even if the process stops before it receives the answer.
+              await savePendingRefunds(owner, refunds);
+            }
+            unconfirmedCloses.add(t.channel);
             await ctl<TxResult>(
               rt,
               ['channel', 'close-channel', '--channel', t.channel, '--node', v.node, '--user', userPda(owner), '--rent-payer', v.rentPayer ?? owner],
               'closing a test channel',
             );
+            unconfirmedCloses.delete(t.channel);
             await gap();
           } else {
             keep.push(t);
@@ -165,18 +252,20 @@ export async function sweepTestChannels(opts: { dryRun?: boolean } = {}): Promis
         keep.push(t);
         // A close that timed out may still have landed and credited the User
         // balance: make sure the next sweep withdraws whatever is there.
-        if (v.status === 1 && !dryRun) closeMayHaveLanded = true;
       }
     }
 
     // Refund: only what our own closes credited (this run, or a previous run
     // whose withdraw failed). Never touch a balance we did not create.
-    let refundPending = refundPendingBefore;
-    if (out.closed.length || refundPendingBefore) {
+    if (Object.keys(refunds).length) {
       try {
         const bal = await userBalance(rt, owner);
         out.userBalanceBase = bal;
-        if (bal > 0) {
+        const expected = refundTotal(refunds);
+        const awaitingClose = unconfirmedCloses.size > 0 || keep.some((channel) => channel.channel in refunds);
+        if (bal > 0 && !awaitingClose && expected !== bal) {
+          out.errors.push('The wallet user balance does not match the recorded test refunds. It was left in the wallet user account.');
+        } else if (bal > 0 && !awaitingClose) {
           if (!dryRun) {
             await ctl<TxResult>(
               rt,
@@ -185,31 +274,29 @@ export async function sweepTestChannels(opts: { dryRun?: boolean } = {}): Promis
             );
             out.withdrawnBase = bal;
             out.userBalanceBase = 0;
-            refundPending = false;
+            await savePendingRefunds(owner, {});
           }
-        } else {
-          refundPending = false;
+        } else if (!bal && !awaitingClose && !dryRun) {
+          await savePendingRefunds(owner, {});
         }
       } catch (err) {
         out.errors.push(`withdraw-user-balance: ${(err as Error).message}`);
-        if (!dryRun) refundPending = true;
       }
     }
-    if (closeMayHaveLanded) refundPending = true;
 
     if (!dryRun) {
       const s = await readStore();
       // Merge: a test session that finished while this sweep ran may have
       // recorded a new channel; it must not be dropped.
       const seen = new Set(tracked.map((t) => t.channel));
-      s.testChannels = [...keep, ...(s.testChannels ?? []).filter((c) => !seen.has(c.channel))];
-      s.testChannelRefundPending = refundPending;
+      s.testChannels = [...keep, ...(s.testChannels ?? []).filter((c) => c.wallet !== owner || !seen.has(c.channel))];
       await writeStore(s);
       if (out.closed.length || out.startedClose.length) {
         await addEvent({
           kind: 'withdraw-sent',
+          wallet: owner,
           title: 'Test channels swept',
-          subtitle: `${out.startedClose.length} closing · ${out.closed.length} closed · ${out.withdrawnBase} base units back · ${out.pending.length} waiting`,
+          subtitle: `${out.startedClose.length} closing, ${out.closed.length} closed, ${out.withdrawnBase / 1e6} tDVPN back, ${out.pending.length} waiting`,
         });
       }
     }
@@ -240,6 +327,7 @@ export interface TestEscrowStatus {
 let lastAutoSweep = 0;
 let lastSweepAt: number | undefined;
 let lastSweepError: { message: string; at: number } | undefined;
+let lastSweepWallet: string | undefined;
 // The last failure written to app.log (T4: a failure that repeats every tick is logged once an hour).
 let lastLoggedSweepFail: { message: string; at: number } | undefined;
 let sweepRunning = false;
@@ -247,15 +335,15 @@ const AUTO_SWEEP_MIN_GAP_MS = 10 * 60_000;
 
 export async function testEscrowStatus(): Promise<TestEscrowStatus> {
   const s = await readStore();
-  const tracked = s.testChannels ?? [];
+  const tracked = ownChannels(s);
   const waiting = tracked.map((t) => t.closeMaturesAt).filter((x): x is string => !!x).sort();
   return {
     channels: tracked.length,
     open: tracked.filter((t) => !t.closeMaturesAt).length,
     nextMaturesAt: waiting[0],
-    refundPending: !!s.testChannelRefundPending,
-    lastError: lastSweepError,
-    lastSweepAt,
+    refundPending: Boolean(s.wallet?.address && Object.keys(pendingRefunds(s, s.wallet.address)).length),
+    lastError: lastSweepWallet === s.wallet?.address ? lastSweepError : undefined,
+    lastSweepAt: lastSweepWallet === s.wallet?.address ? lastSweepAt : undefined,
   };
 }
 
@@ -267,14 +355,19 @@ export async function testEscrowStatus(): Promise<TestEscrowStatus> {
 export async function autoSweepTestChannels(opts: { force?: boolean } = {}): Promise<SweepResult | null> {
   if (sweepRunning) return null;
   const s = await readStore();
-  const tracked = s.testChannels ?? [];
-  const st = { open: tracked.filter((t) => !t.closeMaturesAt).length, refundPending: !!s.testChannelRefundPending };
+  const wallet = s.wallet?.address;
+  if (!wallet) return null;
+  const tracked = ownChannels(s);
+  const st = { open: tracked.filter((t) => !t.closeMaturesAt).length, refundPending: Object.keys(pendingRefunds(s, wallet)).length > 0 };
   const maturities = tracked.map((t) => t.closeMaturesAt).filter((x): x is string => !!x);
   if (!sweepIsDue(st, maturities, Date.now())) return null;
   if (!opts.force && Date.now() - lastAutoSweep < AUTO_SWEEP_MIN_GAP_MS) return null;
   const unlocked = await appKeypair().then(() => true, (err: unknown) => (log.debug('auto sweep: no wallet', { err: (err as Error).message }), false));
   if (!unlocked) return null;
+  if ((await readStore()).wallet?.address !== wallet) return null;
   lastAutoSweep = Date.now();
+  if (lastSweepWallet !== wallet) lastSweepAt = undefined;
+  lastSweepWallet = wallet;
   sweepRunning = true;
   try {
     const r = await sweepTestChannels();

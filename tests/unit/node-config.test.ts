@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
+import { fitTunnel,
   blockPorts,
   getKey,
   patchNodeConfig,
@@ -141,6 +141,17 @@ describe('patchTopConfig', () => {
     expect(getKey(out, 'rpc', 'url')).toBe('https://devnet.helius-rpc.com/?api-key=x');
     expect(getKey(out, 'rpc', 'ws_url')).toBe('wss://devnet.helius-rpc.com/?api-key=x');
   });
+
+  it('gives the node the priority fee of Settings, in the fields its version has', () => {
+    const tx = "\n[tx]\nmax_priority_fee_lamports = 100000\npriority_fee_lamports = 0\npriority_fee_mode = 'auto'\n";
+    const set = patchTopConfig(TOP + tx, 'https://a.test', { mode: 'fixed', lamports: 750, max: 100_000 });
+    expect(getKey(set, 'tx', 'priority_fee_mode')).toBe('fixed');
+    expect(getKey(set, 'tx', 'priority_fee_lamports')).toBe('750');
+    expect(getKey(set, 'tx', 'priority_fee')).toBeUndefined();
+    const back = patchTopConfig(set, 'https://a.test', { mode: 'auto', lamports: 0, max: 100_000 });
+    expect(getKey(back, 'tx', 'priority_fee_mode')).toBe('auto');
+    expect(patchTopConfig(TOP, 'https://a.test', { mode: 'fixed', lamports: 750, max: 100_000 })).toBe(patchTopConfig(TOP, 'https://a.test'));
+  });
 });
 
 describe('pinServicePorts', () => {
@@ -204,5 +215,26 @@ describe('patchNodeConfig on the newer layout', () => {
     const out = patchNodeConfig(NODE, { apiAddrs: ['5.6.7.8'], redeemThreshold: 1 });
     expect(getKey(out, 'api', 'addrs')).toBe("['5.6.7.8']");
     expect(getKey(out, 'api', 'hosts')).toBeUndefined();
+  });
+});
+
+describe('packet size behind a relay', () => {
+  const wg = "addresses = ['10.1.0.1/24']\nlisten_port = 20001\nmtu = 1420\n";
+  const awg = `${wg}\n[obfuscation]\nh1 = 5\ns3 = 20\ns4 = 22\n`;
+  it('every packet fits the 1340 bytes of the relay: 60 around the tunnel, and no padding', () => {
+    expect(fitTunnel('wireguard', wg, true)).toBe(wg.replace('1420', '1280'));
+    expect(fitTunnel('amneziawg', awg, true)).toBe(awg.replace('1420', '1280').replace('s4 = 22', 's4 = 0'));
+  });
+  it('is written once, and again when only the padding is wrong', () => {
+    const fitted = fitTunnel('amneziawg', awg, true);
+    expect(fitTunnel('amneziawg', fitted, true)).toBe(fitted);
+    expect(fitTunnel('amneziawg', fitted.replace('s4 = 0', 's4 = 9'), true)).toBe(fitted);
+  });
+  it('a node that leaves the relay gets the usual size and padding back; one that never was behind it is left alone', () => {
+    const back = fitTunnel('amneziawg', fitTunnel('amneziawg', awg, true), false);
+    expect(back).toMatch(/mtu = 1420/);
+    expect(Number(/s4 = (\d+)/.exec(back)![1])).toBeGreaterThan(0);
+    expect(fitTunnel('wireguard', fitTunnel('wireguard', wg, true), false)).toBe(wg);
+    expect(fitTunnel('amneziawg', awg, false)).toBe(awg);
   });
 });

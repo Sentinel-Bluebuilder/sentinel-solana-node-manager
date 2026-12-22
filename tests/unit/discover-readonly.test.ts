@@ -16,7 +16,7 @@ const scanned: string[] = [];
 
 vi.mock('../../src/main/services/logger', () => ({ log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
 vi.mock('../../src/main/services/store', () => ({
-  readStore: async () => JSON.parse(JSON.stringify(state.store)),
+  readStore: async () => state.store,
   writeStore: (s: typeof state.store) => writeStore(s),
 }));
 vi.mock('../../src/main/services/solana-client', () => ({

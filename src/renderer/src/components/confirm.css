@@ -1,0 +1,178 @@
+/* ─── Confirmation ───
+   Design standard, section F. Glass card with a soft light in the tone colour at its top corner, the
+   title on one line with its red tile (destructive only), facts as rows, one yellow warning line, and
+   the buttons on their own strip. The tile sits on the middle of the first title line and everything
+   in the body starts on the same left edge as the tile. Measured, not judged by eye
+   (design standard, docs/toast-dialog-review/source/measure-all.js). */
+
+.confirm {
+  --tone: var(--accent);
+  --confirm-inset: clamp(16px, 3vw, 24px);
+  position: relative;
+  inline-size: 448px;
+  max-inline-size: calc(100vw - 24px);
+  max-block-size: calc(100dvh - 24px);
+  overflow: hidden auto;
+  color: var(--text);
+  border: 1px solid var(--border-hover);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--bg-card-solid) 88%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: var(--shadow-lg), inset 0 1px 0 color-mix(in srgb, var(--text) 7%, transparent);
+}
+.confirm::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(260px circle at 0 0, color-mix(in srgb, var(--tone) 15%, transparent), transparent 70%);
+}
+.confirm > * { position: relative; }
+.confirm[data-tone='danger'] { --tone: var(--red); }
+.confirm[data-tone='warning'] { --tone: var(--yellow); }
+
+.confirm-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 22px var(--confirm-inset) 0;
+}
+.confirm-tile {
+  display: grid;
+  place-items: center;
+  flex: none;
+  inline-size: 34px;
+  block-size: 34px;
+  margin-block-start: 2px;
+  border-radius: 10px;
+  color: var(--red);
+  background: color-mix(in srgb, var(--red) 13%, transparent);
+}
+.confirm-title {
+  min-inline-size: 0;
+  margin: 5px 0 0;
+  font-size: 20px;
+  font-weight: 400;
+  line-height: 1.3;
+  letter-spacing: -0.012em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.confirm-body { padding: 0 var(--confirm-inset); }
+.confirm-names { margin: 8px 0 0; font-size: 14px; overflow-wrap: anywhere; }
+.confirm-lead {
+  margin: 10px 0 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-dim);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.confirm-facts { margin: 18px 0 0; }
+.confirm-facts > div {
+  display: grid;
+  grid-template-columns: 152px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 14px;
+  padding-block: 10px;
+  border-block-start: 1px solid var(--border);
+}
+.confirm-facts dt { font-size: 13px; line-height: 20px; color: var(--text-dim); }
+.confirm-facts dd { margin: 0; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; text-wrap: balance; }
+.confirm-facts dd[data-mono] { font-family: var(--font-mono); font-size: 12.5px; word-spacing: 0; }
+/* The one warning: a yellow icon beside its line, no box. */
+.confirm-warn {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  column-gap: 8px;
+  margin: 0;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--border);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--yellow);
+  text-wrap: balance;
+}
+.confirm-lead + .confirm-warn { margin-block-start: 14px; padding: 0; border: 0; }
+.confirm-warn > span:first-child { margin-block-start: 2px; margin-inline-start: -1px; }
+
+/* A dialog with its own drawn content (the withdrawal amount). */
+.confirm-custom { padding: 22px var(--confirm-inset) 0; }
+
+.confirm-field { margin: 18px var(--confirm-inset) 0; }
+.confirm-field .field-label {
+  margin-block-end: 7px;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: normal;
+  text-transform: none;
+  color: var(--text-dim);
+}
+.confirm-field .field-label span {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-input);
+  font-size: 12px;
+}
+.confirm-field .field-input { block-size: 40px; border-radius: 10px; }
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-block-start: 22px;
+  padding: 14px var(--confirm-inset);
+  border-block-start: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-input) 60%, transparent);
+}
+.confirm-body:has(> .confirm-facts:last-child) + .confirm-actions { margin-block-start: 12px; }
+.confirm-actions .btn { min-block-size: 36px; padding-inline: 18px; border-radius: 10px; font-size: 13.5px; }
+/* The main button is solid, so it can never be taken for Cancel. */
+.confirm-actions .btn-primary { background: var(--accent-fill); color: #fff; }
+.confirm-actions .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-fill) 88%, #fff); }
+.confirm-actions .btn-danger { background: var(--red-fill); color: #fff; }
+.confirm-actions .btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--red-fill) 88%, #fff); }
+
+/* A small form inside a prompt (prices), and its error line. */
+.confirm-form { margin-block-start: 20px; }
+/* Prices in a prompt: three roomy fields, the number large, its unit under it. */
+.confirm-form .dl-section-title { margin: 0 0 10px; }
+.confirm-form .dl-currency-controls { margin-inline-start: 0; }
+.confirm-form .dl-prices .dl-rate-grid { padding: 4px; border-radius: 14px; }
+.confirm-form .dl-rate-grid label { min-height: 104px; gap: 6px; padding: 14px 8px; border-radius: 10px; }
+.confirm-form .dl-rate-grid .field-label { font-size: 13px; line-height: 18px; }
+.confirm-form .dl-rate-pair { flex-direction: column; align-items: center; gap: 2px; }
+.confirm-form .dl-rate-pair .field-input { inline-size: 100%; max-inline-size: 100%; text-align: center; font-size: 26px; line-height: 32px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.confirm-form .dl-rate-unit, .confirm-form .dl-rate-unit:not([title]) { display: block; font-size: 12px; line-height: 16px; color: var(--text-dim); }
+.confirm-form .dl-rate-divider { display: none; }
+.confirm-error { margin: 10px 0 0; font-size: 13px; line-height: 18px; color: var(--yellow); }
+
+/* A prompt with more to show: a key, a list of words. */
+.confirm[data-wide] { inline-size: 560px; }
+/* A warning that is the whole body needs no line above it. */
+.confirm-body > .confirm-warn:first-child { margin-block-start: 6px; padding: 0; border: 0; text-wrap: pretty; }
+
+/* Recovery words: numbered, six to a row, three on a narrow window. */
+.confirm-words {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 6px 8px;
+  margin: 0 0 14px;
+  padding: 12px;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-input);
+}
+.confirm-words li { display: flex; align-items: baseline; gap: 6px; min-inline-size: 0; }
+.confirm-words li > span { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-dim); }
+.confirm-words li > bdi { font-family: var(--font-mono); font-size: 13px; color: var(--text); }
+@media (max-width: 560px) { .confirm-words { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+/* Light theme: the card stands on a dark scrim, so it is solid there or it turns grey. */
+html[data-theme='light'] .confirm { background: var(--bg-card-solid); }

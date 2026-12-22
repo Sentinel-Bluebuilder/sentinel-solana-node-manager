@@ -5,18 +5,13 @@ import os from 'node:os';
 import fs from 'node:fs/promises';
 
 /**
- * `better-sqlite3` is a native addon whose compiled `.node` is built for ONE
- * NODE_MODULE_VERSION at a time. The shipping app runs on Electron (ABI 140
- * for Electron 39), so `npm run rebuild:electron` produces an Electron-ABI
- * binary — which the vitest runner (plain Node, ABI 137) physically cannot
- * `dlopen`. When that's the case the metrics store correctly degrades to a
- * no-op (see metrics.ts getDB() catch), so these assertions can't run.
+ * `better-sqlite3` is a native addon. Since version 13 it is N-API: one ready file per system runs in
+ * plain Node.js and in Electron. Where it cannot load, the metrics store degrades to a no-op
+ * (see metrics.ts getDB() catch), so these assertions can't run.
  *
  * Rather than silently pass against a disabled store (which would hide real
  * regressions) we probe the binding once and skip the suite WITH A REASON
- * when it can't load under the current runtime. The full logic is still
- * exercised whenever the runner ABI matches the built binary (e.g. after
- * `npm rebuild better-sqlite3` for Node, or when run under Electron).
+ * when it can't load under the current runtime.
  */
 function sqliteLoadsUnderRunner(): { ok: boolean; reason?: string } {
   try {
@@ -35,10 +30,8 @@ const sqlite = sqliteLoadsUnderRunner();
 if (!sqlite.ok) {
   // Surfaced in the vitest run so the skip is never silent.
   console.warn(
-    `[metrics.test] SKIPPING — better-sqlite3 native binding unavailable under this runtime ` +
-      `(node ABI ${process.versions.modules}). The shipping app builds it for Electron's ABI ` +
-      `via \`npm run rebuild:electron\`; to run these tests under vitest run ` +
-      `\`npm rebuild better-sqlite3\` first. Reason: ${sqlite.reason}`,
+    `[metrics.test] SKIPPING — better-sqlite3 native binding unavailable under this runtime. ` +
+      `Reason: ${sqlite.reason}`,
   );
 }
 
@@ -67,6 +60,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  (await import('../../src/main/services/metrics')).closeMetrics();
   await fs.rm(tmp, { recursive: true, force: true });
   delete process.env['SENTINEL_TEST_USERDATA'];
 });
@@ -117,6 +111,43 @@ describeMaybe('metrics store', () => {
     expect(history('n2', '1h').length).toBe(0);
   });
 
+  it('removes a node with 30 days of samples in passes of a day: the first takes its recent samples off at once (data efficiency pass 3, DB4)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { getDB, history, purgeNode } = await import('../../src/main/services/metrics');
+      const db = getDB()!;
+      const add = db.prepare('INSERT INTO node_samples (node_id, ts, peers, bytes_in, bytes_out, earnings_udvpn, reachable) VALUES (?, ?, 0, 0, 0, 0, 1)');
+      const now = Date.now();
+      db.transaction(() => {
+        for (let t = now - 30 * 86_400_000; t <= now; t += 600_000) add.run('n9', t);
+      })();
+      const left = (): number => (db.prepare("SELECT COUNT(*) FROM node_samples WHERE node_id = 'n9'").pluck().get() as number);
+      const all = left();
+      let most = 0;
+      const del = db.prepare('SELECT 1').constructor.prototype;
+      const run = del.run;
+      del.run = function (this: { source: string }, ...args: unknown[]) {
+        const before = /^DELETE FROM node_samples/.test(this.source) ? left() : -1;
+        const out = run.apply(this, args);
+        if (before >= 0) most = Math.max(most, before - left());
+        return out;
+      };
+      try {
+        purgeNode('n9');
+        expect(history('n9', '24h')).toEqual([]);
+        await vi.runAllTimersAsync();
+      } finally {
+        del.run = run;
+      }
+      expect(left()).toBe(0);
+      // A day of 10-minute samples is 144 rows: no single delete takes the whole history.
+      expect(most).toBeLessThanOrEqual(145);
+      expect(all).toBeGreaterThan(4_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('filters out samples older than the window', async () => {
     const { recordSample, history } = await import('../../src/main/services/metrics');
     const old = Date.now() - 2 * 60 * 60 * 1000;
@@ -131,5 +162,54 @@ describeMaybe('metrics store', () => {
     });
     expect(history('n3', '1h').length).toBe(0);
     expect(history('n3', '24h').length).toBe(1);
+  });
+
+  // One row per node per minute, read back at most 30 days (the longest chart window): without a trim the table
+  // grows about 50 MB per node per year of rows nothing reads (data efficiency pass 3).
+  it('keeps 32 days of samples, plus each node\'s last revenue reading, once the earnings import has run', async () => {
+    const { recordSample, getDB } = await import('../../src/main/services/metrics');
+    const day = 86_400_000;
+    const now = Date.now();
+    const at = (nodeId: string, ts: number, earningsUdvpn: number) =>
+      recordSample({ nodeId, ts, peers: 0, bytesIn: 0, bytesOut: 0, earningsUdvpn, reachable: true });
+    const rows = () => (getDB()!.prepare('SELECT node_id n, ts, earnings_udvpn e FROM node_samples ORDER BY n, ts').all() as Array<{ n: string; ts: number; e: number }>)
+      .map((r) => `${r.n}:${Math.round((now - r.ts) / day)}d:${r.e}`);
+    // The import of old samples into the ledger (earnings.ts) has not run yet: nothing may go.
+    at('a', now - 60 * day, 0);
+    at('a', now - 50 * day, 500);
+    at('a', now - 40 * day, 0);
+    at('b', now - 45 * day, 0);
+    at('a', now - 1 * day, 0);
+    expect(rows()).toHaveLength(5);
+    // The import has run: older than 32 days goes, but 'a' keeps its last reading with revenue (lastRevenue).
+    getDB()!.exec("CREATE TABLE IF NOT EXISTS earn_meta (key TEXT PRIMARY KEY, value TEXT); INSERT OR REPLACE INTO earn_meta VALUES ('samples_imported', '1')");
+    const { closeMetrics } = await import('../../src/main/services/metrics');
+    closeMetrics();
+    vi.resetModules();
+    const again = await import('../../src/main/services/metrics');
+    // A pass deletes at most a day of each node's oldest samples and, while more is left, runs again a minute later:
+    // a week's catch-up was one pause of seconds on the main process (db-growth.test.ts, data efficiency pass 3).
+    const Database = require('better-sqlite3');
+    const prepare = Database.prototype.prepare;
+    let passes = 0;
+    Database.prototype.prepare = function (sql: string, ...rest: unknown[]) {
+      if (/SELECT MIN\(ts\) FROM node_samples WHERE node_id = \? AND ts != \?/.test(sql)) passes++;
+      return prepare.call(this, sql, ...rest);
+    };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (let minute = 0; minute < 10; minute++) {
+        vi.setSystemTime(now + minute * 61_000);
+        again.recordSample({ nodeId: 'a', ts: now, peers: 0, bytesIn: 0, bytesOut: 0, earningsUdvpn: 0, reachable: true });
+      }
+    } finally {
+      vi.useRealTimers();
+      Database.prototype.prepare = prepare;
+    }
+    expect((again.getDB()!.prepare('SELECT node_id n, ts, earnings_udvpn e FROM node_samples ORDER BY n, ts').all() as Array<{ n: string; ts: number; e: number }>)
+      .map((r) => `${r.n}:${Math.round((now - r.ts) / day)}d:${r.e}`)).toEqual(['a:50d:500', 'a:1d:0', 'a:0d:0']);
+    // Caught up after a few passes; the kept revenue row (older than 32 days) does not make it run every minute.
+    expect(passes).toBeGreaterThan(1);
+    expect(passes).toBeLessThan(6);
   });
 });

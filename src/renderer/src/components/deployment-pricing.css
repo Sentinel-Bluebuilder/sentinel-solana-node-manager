@@ -1,0 +1,90 @@
+.dl-prices { container: pricing / inline-size; }
+.dl-prices legend b { font-weight: inherit; }
+.dl-currency-controls, .dl-currency-options { display: inline-flex; align-items: center; }
+.dl-currency-controls { margin-inline-start: auto; gap: 8px; }
+.dl-exchange-rate { font-size: 11px; color: var(--text-muted); }
+.dl-currency-options {
+  height: 20px;
+  border: 1px solid var(--border-input);
+  border-radius: 6px;
+  background: var(--bg-input);
+}
+.dl-currency-options button {
+  padding: 0 8px;
+  border-radius: 5px;
+  line-height: 18px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.dl-currency-options button[aria-pressed="true"] { background: var(--accent-dim); color: var(--accent-bright); }
+@container pricing (max-width: 360px) {
+  .dl-exchange-rate { display: none; }
+}
+.dl-prices .dl-rate-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: linear-gradient(115deg, var(--accent-dim), var(--bg-input) 70%);
+}
+.dl-rate-grid label {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-height: 48px;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 8px;
+  cursor: text;
+}
+.dl-rate-grid label + label::before {
+  content: "";
+  position: absolute;
+  inset-block: 22%; inset-inline: -1px auto;
+  width: 1px;
+  background: var(--border-strong);
+}
+.dl-rate-grid .field-label {
+  margin: 0;
+  text-transform: none;
+  letter-spacing: normal;
+  font-size: 12px;
+  line-height: 15px;
+  color: var(--text-dim);
+}
+.dl-rate-pair {
+  display: flex;
+  width: 100%;
+  justify-content: center;
+  align-items: baseline;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.dl-rate-pair .field-input {
+  field-sizing: content;
+  width: auto;
+  min-width: 2ch;
+  max-width: calc(100% - 4ch);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: end;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.dl-rate-pair .field-input:focus { outline: none; background: transparent; box-shadow: none; }
+.dl-rate-pair input::-webkit-inner-spin-button { appearance: none; }
+.dl-rate-divider, .dl-rate-unit { color: var(--text-dim); font-size: 12px; }
+.dl-rate-unit { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-rate-grid label:focus-within { background: var(--accent-dim); box-shadow: inset 0 0 0 1px var(--accent); }
+.dl-rate-grid label:has(input[aria-invalid="true"]) { box-shadow: inset 0 0 0 1px var(--red); }
+@container pricing (max-width: 480px) {
+  .dl-rate-pair .field-input { max-width: 100%; text-align: center; font-size: 13px; }
+  .dl-rate-unit:not([title]) { display: none; }
+}
+@media (max-height: 740px) {
+  .dl-rate-grid label { min-height: 42px; gap: 0; }
+}

@@ -3,7 +3,7 @@ import type { Client } from 'ssh2';
 import { addEvent } from './events';
 import { dockerOverview } from './docker';
 import { log } from './logger';
-import { connection, sendTx, withRetry } from './solana-client';
+import { connection, sendTx, withRetry, withRpcTimeout, RPC_QUERY_TIMEOUT_MS } from './solana-client';
 import { buildLocalSystemReport } from './system-report';
 import { readStore } from './store';
 import { memoInstruction } from './wallet';
@@ -145,7 +145,8 @@ export async function captureRemoteSpecs(creds: SSHCredentials): Promise<NodeSpe
 async function sshOne(client: Client, cmd: string): Promise<string> {
   const res = await runRemote(client, cmd, undefined, { timeoutMs: 15_000 });
   if (res.code !== 0) {
-    throw new Error(`'${cmd}' exited ${res.code}: ${(res.stderr || res.stdout).slice(-200)}`);
+    log.warn('specs command failed', { cmd, code: res.code, output: (res.stderr || res.stdout).slice(-200) });
+    throw new Error(`The server did not answer a hardware check (${cmd}). The details are in the app's log.`);
   }
   return res.stdout;
 }
@@ -226,7 +227,7 @@ export async function publishNodeSpecs(
     await addEvent({
       kind: 'specs-reported',
       title: `Specs reported on-chain: ${node.moniker}`,
-      subtitle: `${snapshot.c} cores · ${snapshot.r} MiB RAM · ${snapshot.cpu}`.slice(0, 180),
+      subtitle: `${snapshot.c} cores, ${snapshot.r} MiB RAM, ${snapshot.cpu}`.slice(0, 180),
       relatedNodeId: nodeId,
       txHash: res.signature,
     });
@@ -239,14 +240,26 @@ export async function publishNodeSpecs(
   }
 }
 
+/** At most 20,000 transactions back. */
+const SPECS_HISTORY_PAGES = 20;
+
 /** Read back the most recent specs:v1 memo the node key published (explorer-independent check). */
 export async function readPublishedSpecs(nodeId: string): Promise<{ signature: string; memo: string } | null> {
   const node = await getNode(nodeId);
   if (!node) return null;
-  const conn = await connection();
-  const sigs = await withRetry(() => conn.getSignaturesForAddress(new PublicKey(node.operatorAddress), { limit: 25 }), 'getSignaturesForAddress');
-  for (const s of sigs) {
-    if (s.memo && s.memo.includes(MEMO_PREFIX)) return { signature: s.signature, memo: s.memo };
+  const key = new PublicKey(node.operatorAddress);
+  // Newest first. A serving node sends a transaction per payment, so the memo is soon thousands back:
+  // looking at the last 25 only made published specs "disappear" after a few sessions.
+  let before: string | undefined;
+  for (let page = 0; page < SPECS_HISTORY_PAGES; page += 1) {
+    const sigs = await withRetry(async () => {
+      const conn = await connection();
+      return withRpcTimeout(() => conn.getSignaturesForAddress(key, { limit: 1000, before }), RPC_QUERY_TIMEOUT_MS, 'getSignaturesForAddress');
+    }, 'getSignaturesForAddress');
+    const hit = sigs.find((s) => s.memo?.includes(MEMO_PREFIX));
+    if (hit?.memo) return { signature: hit.signature, memo: hit.memo };
+    if (sigs.length < 1000) return null;
+    before = sigs[sigs.length - 1].signature;
   }
   return null;
 }

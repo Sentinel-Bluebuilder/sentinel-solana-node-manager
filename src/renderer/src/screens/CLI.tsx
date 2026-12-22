@@ -1,37 +1,17 @@
+import './cli.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useKeptState } from '../lib/kept-answers';
 import { PageHeader } from '../components/PageHeader';
 import { MIcon } from '../components/MIcon';
 import { useApp } from '../store/app';
 import { GROUP_LABEL, type CliCommand } from '../lib/cli';
+import { t } from '../i18n';
 
-// Local helper: detect poll-y commands typed inline in the renderer
-// fallback path. The store owns the same set for stream events.
-const RENDERER_POLL_COMMANDS = new Set([
-  'deploy.status',
-  'nodes.list',
-  'nodes.get',
-  'nodes.status',
-  'system.report',
-  'wallet.refreshBalance',
-  'wallet.get',
-  'settings.chainHealth',
-  'cli.status',
-  'updater.status',
-  'events.list',
-  'docker.overview',
-]);
-function rendererCommandFromInput(text: string): string | null {
-  const stripped = text.startsWith('$ ') ? text.slice(2) : text;
-  const tok = stripped.trim().split(/\s+/)[0];
-  return tok || null;
-}
-function rendererIsPollInput(text: string): boolean {
-  const cmd = rendererCommandFromInput(text);
-  return cmd != null && RENDERER_POLL_COMMANDS.has(cmd);
-}
+const WINDOWS = window.api?.platform === 'win32';
 
 export function CLI() {
   const {
+    navigate,
     pushToast,
     cliOutput: output,
     cliHistory: history,
@@ -48,12 +28,25 @@ export function CLI() {
   const [serverBusy, setServerBusy] = useState(false);
   const [hidePollSpam, setHidePollSpam] = useState(true);
   // The registry lives in main; fetch its metadata once.
-  const [COMMANDS, setCommands] = useState<CliCommand[]>([]);
+  // The list is the same every time: the last one shows at once after a reload (screen audit 2026-12-16).
+  const [COMMANDS, setCommands] = useKeptState<CliCommand[]>('cli:commands', []);
+  // Until the list arrives the panel says it is loading; "No commands match" showed first (screen audit 2026-12-16).
+  const [commandsState, setCommandsState] = useState<'loading' | 'ready' | 'failed'>(() => (COMMANDS.length ? 'ready' : 'loading'));
   useEffect(() => {
     void window.api.cli
       .commands()
-      .then((c) => setCommands(c as CliCommand[]))
-      .catch((err: unknown) => pushToast({ title: 'Could not load CLI commands', body: (err as Error).message, tone: 'error' }));
+      .then((c) => {
+        if (!Array.isArray(c)) {
+          setCommandsState('failed');
+          return;
+        }
+        setCommands(c as CliCommand[]);
+        setCommandsState('ready');
+      })
+      .catch((err: unknown) => {
+        setCommandsState('failed');
+        pushToast({ title: t('Could not load CLI commands'), body: (err as Error).message, tone: 'error' });
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const outRef = useRef<HTMLDivElement | null>(null);
@@ -68,7 +61,7 @@ export function CLI() {
         endpoint: null,
         sessionStartedAt: null,
         discoveryPath: null,
-        error: 'Preload bridge missing window.api.cli — reload the app window.',
+        error: t('Preload bridge missing window.api.cli — reload the app window.'),
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -101,6 +94,7 @@ export function CLI() {
     () => (hidePollSpam ? output.filter((e) => !e.poll) : output),
     [output, hidePollSpam],
   );
+  const showWelcome = !visibleOutput.length || (visibleOutput.length === 1 && visibleOutput[0].id === 0);
   const hiddenPollCount = output.length - visibleOutput.length;
 
   useEffect(() => {
@@ -113,13 +107,13 @@ export function CLI() {
       const s = await window.api.cli.start();
       setCliServerState(s);
       if (s.error) {
-        pushToast({ title: 'CLI server failed to start', body: s.error, tone: 'error' });
+        pushToast({ title: t('CLI server failed to start'), body: s.error, tone: 'error' });
       } else {
-        pushToast({ title: 'CLI server started', tone: 'success' });
+        pushToast({ title: t('CLI server started'), tone: 'success' });
       }
     } catch (err) {
       pushToast({
-        title: 'CLI server failed to start',
+        title: t('CLI server failed to start'),
         body: (err as Error).message,
         tone: 'error',
       });
@@ -133,7 +127,7 @@ export function CLI() {
     try {
       const s = await window.api.cli.stop();
       setCliServerState(s);
-      pushToast({ title: 'CLI server stopped', tone: 'info' });
+      pushToast({ title: t('CLI server stopped'), tone: 'info' });
     } finally {
       setServerBusy(false);
     }
@@ -142,8 +136,8 @@ export function CLI() {
   const openInPowerShell = async () => {
     if (status === 'off') {
       pushToast({
-        title: 'Start the CLI server first',
-        body: 'PowerShell connects to the same server the in-app CLI uses.',
+        title: t('Start the CLI server first'),
+        body: WINDOWS ? t('PowerShell connects to the same server the in-app CLI uses.') : undefined,
         tone: 'warn',
       });
       return;
@@ -153,11 +147,16 @@ export function CLI() {
       const r = await window.api.cli.openPowerShell();
       if (!r.ok) {
         pushToast({
-          title: 'Could not open PowerShell',
+          title: WINDOWS ? t('Could not open PowerShell') : t('Could not copy the terminal command'),
           body: r.error,
           tone: 'error',
         });
+      } else if (r.command) {
+        await navigator.clipboard.writeText(r.command);
+        pushToast({ title: t('Copied. Paste it into your terminal.'), body: r.command, tone: 'success' });
       }
+    } catch (err) {
+      pushToast({ title: t('Could not copy'), body: (err as Error).message, tone: 'error' });
     } finally {
       setServerBusy(false);
     }
@@ -168,13 +167,15 @@ export function CLI() {
   const runLocally = async (line: string, trimmed: string) => {
     // Path used when the CLI server is off — keeps the screen functional
     // even before the user starts the server.
-    const poll = RENDERER_POLL_COMMANDS.has(trimmed.split(/\s+/)[0]);
     setRunning(true);
+    const walletEpoch = useApp.getState().walletEpoch;
     try {
       const r = await window.api.cli.exec(trimmed);
-      appendCliOutput(r.ok ? { kind: 'ok', text: r.text, poll } : { kind: 'err', text: r.error ?? 'Unknown error', poll });
+      if (useApp.getState().walletEpoch !== walletEpoch) return;
+      appendCliOutput(r.ok ? { kind: 'ok', text: r.text } : { kind: 'err', text: r.error ?? t('Unknown error') });
     } catch (err) {
-      appendCliOutput({ kind: 'err', text: (err as Error).message, poll });
+      if (useApp.getState().walletEpoch !== walletEpoch) return;
+      appendCliOutput({ kind: 'err', text: (err as Error).message });
     } finally {
       setRunning(false);
     }
@@ -199,6 +200,10 @@ export function CLI() {
   const run = async (line: string) => {
     const trimmed = line.trim();
     if (!trimmed) return;
+    if (trimmed === 'wallet.create') {
+      navigate({ name: 'wallet-setup' });
+      return;
+    }
     pushCliHistory(trimmed);
     setHistoryIdx(-1);
 
@@ -209,14 +214,14 @@ export function CLI() {
     if (trimmed === 'help') {
       appendCliOutput({ kind: 'input', text: `$ ${trimmed}` });
       const lines = [
-        'Available commands:',
+        t('Available commands:'),
         ...COMMANDS.map((c) => `  ${c.name.padEnd(28)} ${c.summary}`),
         '',
-        'Built-in:',
-        '  help                         Print this help.',
-        '  clear, cls                   Clear the output.',
+        t('Built-in:'),
+        `  ${'help'.padEnd(28)} ${t('Print this help.')}`,
+        `  ${'clear, cls'.padEnd(28)} ${t('Clear the output.')}`,
         '',
-        'Tip: click any command on the left to insert its usage; ↑/↓ recalls history.',
+        t('Tip: click any command on the left to insert its usage; ↑/↓ recalls history.'),
       ].join('\n');
       appendCliOutput({ kind: 'info', text: lines });
       return;
@@ -229,8 +234,7 @@ export function CLI() {
     }
 
     // Server off → run in renderer (legacy fallback path).
-    const poll = rendererIsPollInput(`$ ${trimmed}`);
-    appendCliOutput({ kind: 'input', text: `$ ${trimmed}`, poll });
+    appendCliOutput({ kind: 'input', text: `$ ${trimmed}` });
     await runLocally(line, trimmed);
   };
 
@@ -270,9 +274,22 @@ export function CLI() {
   const copyCommand = async (c: CliCommand) => {
     try {
       await navigator.clipboard.writeText(c.usage);
-      pushToast({ title: 'Copied to clipboard', body: c.name, tone: 'success' });
-    } catch {
-      pushToast({ title: 'Could not copy', tone: 'error' });
+      pushToast({ title: t('Copied to clipboard'), body: c.name, tone: 'success' });
+    } catch (e) {
+      console.warn('[cli] copy failed', e);
+      pushToast({ title: t('Could not copy'), body: t('Select the text to copy it manually.'), tone: 'error' });
+    }
+  };
+
+  const copyEndpoint = async () => {
+    const endpoint = serverState?.endpoint;
+    if (!endpoint) return;
+    try {
+      await navigator.clipboard.writeText(endpoint);
+      pushToast({ title: t('Address copied'), tone: 'success' });
+    } catch (err) {
+      console.warn('[cli] clipboard unavailable', (err as Error).message);
+      pushToast({ title: t('Could not copy'), tone: 'error' });
     }
   };
 
@@ -285,12 +302,14 @@ export function CLI() {
 
   const statusLabel =
     status === 'off'
-      ? 'Server off'
+      ? t('Server off')
       : status === 'app-active'
-        ? 'Active in app'
+        ? t('Active in app')
         : status === 'shell-active'
-          ? 'Active in PowerShell — read-only here'
-          : 'Active in AI agent — read-only here';
+          ? WINDOWS
+            ? t('Active in PowerShell — read-only here')
+            : t('Active in a terminal — read-only here')
+          : t('Active in AI agent — read-only here');
 
   const statusTone =
     status === 'off'
@@ -300,192 +319,182 @@ export function CLI() {
         : { color: 'var(--yellow)', dot: 'var(--yellow)' };
 
   return (
-    <div className="flex flex-col gap-4" style={{ height: 'calc(100vh - 96px)' }}>
+    <div className="flex flex-col gap-3" style={{ height: 'calc(100vh - 96px)' }}>
       <PageHeader
-        title="CLI"
-        subtitle="Every IPC handler the GUI uses, callable from here, PowerShell, or an AI agent."
-        right={
-          <span
-            className="text-[11px]"
-            style={{ color: 'var(--text-dim)' }}
-          >
-            {COMMANDS.length} commands
-          </span>
-        }
+        title={t('CLI')}
+        subtitle={t('Every IPC handler the GUI uses, callable from here, PowerShell, or an AI agent.')}
       />
 
       {/* Server control bar */}
-      <div
-        className="card flex items-center justify-between gap-3 px-4 py-3"
-        style={{ borderColor: 'var(--border)' }}
-      >
-        <div className="flex items-center gap-3 min-w-0">
-          <span
-            className="h-2 w-2 rounded-full shrink-0"
-            style={{ background: statusTone.dot }}
-          />
-          <div className="flex flex-col min-w-0">
-            <div
-              className="text-[12px] font-medium"
-              style={{ color: statusTone.color }}
+      <div className="card grid grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-4 shrink-0" style={{ padding: '14px 16px' }}>
+        <div
+          className="grid place-items-center shrink-0"
+          style={{
+            width: 44,
+            height: 44,
+            borderRadius: 12,
+            background: 'var(--bg-input)',
+            border: '1px solid var(--border)',
+            color: status === 'off' ? 'var(--text-dim)' : 'var(--accent)',
+          }}
+        >
+          {/* Command prompt: a chevron and a cursor line. */}
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path
+              d="M5 7.5 10 12l-5 4.5"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path d="M12.5 17H19" stroke="var(--text)" strokeWidth="2" strokeLinecap="round" />
+          </svg>
+        </div>
+        <div className="grid grid-rows-[20px_24px] items-center min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[14px] font-medium shrink-0" style={{ color: 'var(--text)' }}>
+              {t('CLI server')}
+            </span>
+            <span
+              className={`chip min-w-0 ${status === 'off' ? 'chip-muted' : status === 'app-active' ? 'chip-success' : 'chip-warn'}`}
+              title={statusLabel}
             >
-              {statusLabel}
-            </div>
-            <div
-              className="text-[11px] truncate"
-              style={{ color: 'var(--text-dim)', fontFamily: 'var(--font-mono)' }}
-              title={serverState?.endpoint ?? ''}
-            >
-              {serverState?.endpoint
-                ? serverState.endpoint
-                : 'Start the server to allow PowerShell or AI agents to share this session.'}
-            </div>
+              <span className="row-text">{statusLabel}</span>
+            </span>
           </div>
+          {serverState?.endpoint ? (
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-[12px] shrink-0" style={{ color: 'var(--text-dim)' }}>
+                {t('Listening on')}
+              </span>
+              <button
+                type="button"
+                onClick={() => void copyEndpoint()}
+                title={t('Copy the address')}
+                className="flex items-center gap-2 min-w-0 h-6"
+                style={{
+                  padding: '0 8px',
+                  borderRadius: 6,
+                  background: 'var(--bg-input)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text)',
+                  cursor: 'pointer',
+                }}
+              >
+                <span className="text-[12px] row-text" dir="ltr" style={{ fontFamily: 'var(--font-mono)' }}>
+                  {serverState.endpoint}
+                </span>
+                <MIcon className="shrink-0" name="content_copy" size={12} />
+              </button>
+            </div>
+          ) : (
+            <div className="text-[12px] row-text" style={{ color: 'var(--text-dim)' }} title={t('Start the server so PowerShell or an AI agent can share this session.')}>
+              {t('Start the server so PowerShell or an AI agent can share this session.')}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
           {status === 'off' ? (
-            <button
-              className="btn btn-primary btn-sm"
-              onClick={() => void startServer()}
-              disabled={serverBusy}
-            >
-              <MIcon name="play_arrow" size={12} />
-              Start server
+            <button className="btn btn-tint" onClick={() => void startServer()} disabled={serverBusy}>
+              <MIcon name="play_arrow" size={14} />
+              {t('Start server')}
             </button>
           ) : (
             <>
               <button
-                className="btn btn-ghost btn-sm"
+                className="btn btn-secondary"
                 onClick={() => void openInPowerShell()}
                 disabled={serverBusy}
-                title="Launch a PowerShell window connected to this server"
+                title={WINDOWS ? t('Open a PowerShell window connected to this server') : t('Copy the command that connects your terminal to this server')}
               >
-                <MIcon name="terminal" size={12} />
-                Open in PowerShell
+                <MIcon name="terminal" size={14} />
+                {WINDOWS ? t('Open in PowerShell') : t('Copy terminal command')}
               </button>
               <button
-                className="btn btn-ghost btn-sm"
+                className="btn btn-danger"
+                style={{ color: 'color-mix(in srgb, var(--red) 80%, var(--text))' }}
                 onClick={() => void stopServer()}
                 disabled={serverBusy}
               >
-                <MIcon name="stop" size={12} />
-                Stop server
+                <MIcon name="stop" size={16} filled />
+                {t('Stop server')}
               </button>
             </>
           )}
         </div>
       </div>
 
-      <div className="grid grid-cols-12 gap-4 flex-1 min-h-0">
+      <div className="cli-panels grid grid-cols-12 gap-4 flex-1 min-h-0">
         {/* Reference panel */}
         <div className="col-span-12 lg:col-span-5 flex flex-col min-h-0">
           <div className="card flex flex-col overflow-hidden flex-1 min-h-0">
             <div className="card-header">
               <div className="card-title flex items-center gap-2">
                 <MIcon name="menu_book" size={14} />
-                Command reference
+                {t('Command reference')}
               </div>
-              <div
-                className="flex items-center gap-1 px-2 py-1 rounded"
-                style={{
-                  background: 'var(--bg-input)',
-                  border: '1px solid var(--border)',
-                  minWidth: 180,
-                }}
-              >
+              <div className="cli-command-filter">
                 <MIcon name="search" size={12} />
                 <input
                   type="text"
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
-                  placeholder="Filter…"
-                  className="flex-1 bg-transparent text-xs outline-none"
+                  aria-label={t('Filter')}
+                  placeholder={t('Filter')}
+                  className="flex-1 min-w-0 bg-transparent text-xs outline-none"
                   style={{ color: 'var(--text)' }}
                 />
               </div>
             </div>
-            <div className="overflow-auto flex-1 min-h-0">
+            <div className="list-scroll overflow-y-auto overflow-x-hidden flex-1 min-h-0">
               {[...groups.entries()].map(([group, cmds]) => (
                 <div key={group}>
-                  <div
-                    className="text-[10px] uppercase tracking-wider px-4 py-2 sticky top-0"
-                    style={{
-                      color: 'var(--text-dim)',
-                      background: 'var(--bg)',
-                      borderBottom: '1px solid var(--border)',
-                    }}
-                  >
-                    {GROUP_LABEL[group]}
-                  </div>
+                  <h3 className="list-sticky-header cli-group-heading">{GROUP_LABEL[group] ?? group}</h3>
                   <ul>
                     {cmds.map((c) => (
-                      <li
-                        key={c.name}
-                        className="px-4 py-3 flex flex-col gap-1.5"
-                        style={{ borderBottom: '1px solid var(--border)' }}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <code
-                            className="text-[12px] font-semibold"
-                            style={{ color: 'var(--accent)', fontFamily: 'var(--font-mono)' }}
-                          >
-                            {c.name}
-                          </code>
-                          <div className="flex items-center gap-1">
+                      <li key={c.name} className="cli-command-entry">
+                        <div className="cli-command-heading">
+                          <code dir="ltr">{c.name}</code>
+                          <div className="cli-command-tools">
                             <button
-                              className="btn btn-ghost btn-sm"
-                              title="Insert into prompt"
+                              className="cli-command-tool"
+                              title={t('Insert into prompt')}
                               onClick={() => insertCommand(c)}
                               disabled={!promptEnabled}
                             >
-                              <MIcon name="edit" size={12} />
+                              <MIcon name="input" size={15} />
                             </button>
                             <button
-                              className="btn btn-ghost btn-sm"
-                              title="Copy usage line"
+                              className="cli-command-tool"
+                              title={t('Copy usage line')}
                               onClick={() => void copyCommand(c)}
                             >
-                              <MIcon name="content_copy" size={12} />
+                              <MIcon name="content_copy" size={14} />
                             </button>
                             {c.args.length === 0 && (
                               <button
-                                className="btn btn-ghost btn-sm"
-                                title="Run now"
+                                className="cli-command-tool"
+                                title={t('Run now')}
                                 onClick={() => runCommand(c)}
                                 disabled={running || !promptEnabled}
                               >
-                                <MIcon name="play_arrow" size={12} />
+                                <MIcon name="play_arrow" size={16} />
                               </button>
                             )}
                           </div>
                         </div>
-                        <div
-                          className="text-[11px]"
-                          style={{ color: 'var(--text-muted)' }}
-                        >
-                          {c.summary}
-                        </div>
-                        <pre
-                          className="text-[11px] px-2 py-1 overflow-x-auto whitespace-pre"
-                          style={{
-                            background: 'var(--bg-input)',
-                            border: '1px solid var(--border)',
-                            borderRadius: 'var(--radius-md)',
-                            color: 'var(--text)',
-                            fontFamily: 'var(--font-mono)',
-                          }}
-                        >
-                          {c.usage}
-                        </pre>
+                        <p className="cli-command-summary">{t(c.summary)}</p>
+                        {c.usage.trim() !== c.name && <pre className="cli-command-usage" dir="ltr"><code>{c.usage}</code></pre>}
                         {c.args.length > 0 && (
-                          <ul className="flex flex-col gap-0.5 pl-1">
+                          <ul className="flex flex-col gap-0.5 ps-1">
                             {c.args.map((a) => (
                               <li
                                 key={a.name}
-                                className="text-[10px] flex items-start gap-2"
+                                className="text-[11px] flex items-start gap-2"
                                 style={{ color: 'var(--text-dim)' }}
                               >
                                 <code
+                                  className="shrink-0"
                                   style={{
                                     color: a.required
                                       ? 'var(--text)'
@@ -497,7 +506,7 @@ export function CLI() {
                                     ? `<${a.name}>`
                                     : `--${a.name}`}
                                 </code>
-                                <span>
+                                <span className="min-w-0" style={{ overflowWrap: 'anywhere' }}>
                                   {a.required ? '' : '(optional) '}
                                   {a.describe}
                                 </span>
@@ -512,10 +521,15 @@ export function CLI() {
               ))}
               {groups.size === 0 && (
                 <div
-                  className="text-xs text-center py-8"
+                  className={`text-xs text-center py-8${commandsState === 'loading' ? ' loading-region' : ''}`}
                   style={{ color: 'var(--text-dim)' }}
+                  {...(commandsState === 'loading' ? { role: 'status', 'aria-busy': true } : {})}
                 >
-                  No commands match "{filter}".
+                  {commandsState === 'loading'
+                    ? t('Loading commands')
+                    : commandsState === 'failed'
+                      ? t('Could not load CLI commands')
+                      : t('No commands match "{filter}".', { filter })}
                 </div>
               )}
             </div>
@@ -525,110 +539,71 @@ export function CLI() {
         {/* Terminal panel */}
         <div className="col-span-12 lg:col-span-7 flex flex-col min-h-0">
           <div className="card flex flex-col overflow-hidden flex-1 min-h-0">
-            <div className="card-header">
-              <div className="card-title flex items-center gap-2">
-                <MIcon name="terminal" size={14} />
-                Terminal
-                {isRemoteHolder && (
-                  <span
-                    className="text-[10px] px-2 py-0.5 rounded"
-                    style={{
-                      background: 'rgba(245, 200, 66, 0.15)',
-                      color: 'var(--yellow)',
-                      border: '1px solid var(--yellow)',
-                    }}
-                  >
-                    READ-ONLY
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <span
-                  className={`chip ${running ? 'chip-warn' : 'chip-success'}`}
-                  style={{ fontSize: 10 }}
-                >
-                  <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ background: running ? 'var(--yellow)' : 'var(--green)' }}
-                  />
-                  {running ? 'Running…' : 'Ready'}
+            <div className="card-header cli-terminal-header">
+              <div className="cli-terminal-heading">
+                <h2 className="card-title"><MIcon name="terminal" size={16} />{t('Terminal')}</h2>
+                <span className="cli-terminal-state" role="status" data-busy={running || isRemoteHolder || undefined}>
+                  {isRemoteHolder ? t('READ-ONLY') : running ? t('Running') : t('Ready')}
                 </span>
+              </div>
+              <div className="cli-terminal-controls" role="group" aria-label={t('Terminal')}>
                 <button
+                  type="button"
                   className="btn btn-ghost btn-sm"
                   title={
                     hidePollSpam
-                      ? 'Show every command, including repeated polling reads.'
-                      : 'Hide repeated polling reads (deploy.status, system.report, nodes.list, etc.) plus shell connect/disconnect chatter.'
+                      ? t('Show every command, including repeated polling reads.')
+                      : t('Hide repeated polling reads (deploy.status, system.report, nodes.list, etc.) plus shell connect/disconnect chatter.')
                   }
                   onClick={() => setHidePollSpam((v) => !v)}
                   aria-pressed={hidePollSpam}
-                  style={
-                    hidePollSpam
-                      ? { color: 'var(--accent)', borderColor: 'var(--accent)' }
-                      : undefined
-                  }
                 >
                   <MIcon
                     name={hidePollSpam ? 'visibility_off' : 'visibility'}
-                    size={12}
+                    size={15}
                   />
-                  {hidePollSpam ? 'Polls hidden' : 'Hide polls'}
+                  {hidePollSpam ? t('Polls hidden') : t('Hide polls')}
                 </button>
                 <button
+                  type="button"
                   className="btn btn-ghost btn-sm"
-                  title="Clear output"
+                  title={t('Clear output')}
                   onClick={() => clearCliOutput()}
                 >
-                  <MIcon name="cleaning_services" size={12} />
-                  Clear
+                  <MIcon name="delete_sweep" size={15} />
+                  {t('Clear')}
                 </button>
               </div>
             </div>
-            <div
-              ref={outRef}
-              className="overflow-auto px-4 py-3 flex-1 min-h-0"
-              style={{
-                background: 'var(--bg-input)',
-                fontFamily: 'var(--font-mono)',
-                fontSize: 12,
-                lineHeight: 1.55,
-              }}
-            >
-              {visibleOutput.map((e) => (
-                <pre
-                  key={e.id}
-                  className="whitespace-pre-wrap"
-                  style={{
-                    color:
-                      e.kind === 'input'
-                        ? 'var(--accent)'
-                        : e.kind === 'err'
-                          ? 'var(--red)'
-                          : e.kind === 'info'
-                            ? 'var(--text-muted)'
-                            : 'var(--text)',
-                    margin: '4px 0',
-                  }}
-                >
-                  {e.source && e.source !== 'app' && e.source !== 'system'
-                    ? `[${e.source}] ${e.text}`
-                    : e.text}
+            <div ref={outRef} className="cli-terminal-output">
+              {showWelcome && (
+                <div className="cli-terminal-welcome">
+                  <h2><img src="./brand/sentinel-shield.svg" alt="" width="30" height="32" />Sentinel CLI</h2>
+                  <div className="cli-terminal-shortcuts">
+                    <button type="button" className="btn cli-reference-button" disabled={running || !promptEnabled} onClick={() => { void run('help'); inputRef.current?.focus(); }}>
+                      <span>{t('Command reference')}</span><code dir="ltr"><span aria-hidden="true">$ </span>help</code>
+                    </button>
+                    <span className="cli-history-hint">{t('History')}<kbd>↑</kbd><kbd>↓</kbd></span>
+                  </div>
+                </div>
+              )}
+              {visibleOutput.map((e) => e.id !== 0 && (
+                <pre key={e.id} className="cli-terminal-line" data-kind={e.kind}>
+                  {e.source && e.source !== 'app' && e.source !== 'system' ? `[${e.source}] ${e.text}` : e.text}
                 </pre>
               ))}
               {hidePollSpam && hiddenPollCount > 0 && (
                 <div
-                  className="text-[10px] mt-2 italic"
+                  className="text-[11px] mt-2 italic"
                   style={{ color: 'var(--text-dim)' }}
                 >
-                  {hiddenPollCount} poll line{hiddenPollCount === 1 ? '' : 's'} hidden ·
-                  click "Polls hidden" above to show them.
+                  {hiddenPollCount === 1 ? t('{hiddenPollCount} poll line hidden (click "Polls hidden" above to show them).', { hiddenPollCount }) : t('{hiddenPollCount} poll lines hidden (click "Polls hidden" above to show them).', { hiddenPollCount })}
                 </div>
               )}
             </div>
             <form
               onSubmit={onSubmit}
-              className="flex items-center gap-2 px-4 py-3"
-              style={{ borderTop: '1px solid var(--border)' }}
+              className="cli-console-prompt"
             >
               <span
                 style={{
@@ -648,12 +623,12 @@ export function CLI() {
                 disabled={running || !promptEnabled}
                 placeholder={
                   isRemoteHolder
-                    ? `Locked — ${status === 'shell-active' ? 'PowerShell' : 'AI agent'} is the active client`
+                    ? (status === 'shell-active' ? (WINDOWS ? t('Locked — PowerShell is the active client') : t('Locked — a terminal is the active client')) : t('Locked — AI agent is the active client'))
                     : running
-                      ? 'Running…'
-                      : 'Type a command, e.g. nodes.list'
+                      ? t('Running')
+                      : t('Type a command, e.g. nodes.list')
                 }
-                className="flex-1 bg-transparent outline-none"
+                className="flex-1 min-w-0 bg-transparent outline-none"
                 style={{
                   color: 'var(--text)',
                   fontFamily: 'var(--font-mono)',
@@ -668,8 +643,8 @@ export function CLI() {
                 className="btn btn-primary btn-sm"
                 disabled={running || !promptEnabled || !input.trim()}
               >
-                <MIcon name="send" size={12} />
-                Run
+                <MIcon name="keyboard_return" size={15} />
+                {t('Run')}
               </button>
             </form>
           </div>

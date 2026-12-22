@@ -1,0 +1,36 @@
+.workspace-reeded-flag {
+  overflow: hidden;
+}
+
+.reeded-flag-band {
+  position: absolute;
+  inset: 0;
+  display: flex;
+}
+
+.reeded-flag-band > svg {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+/* Place the emblem in the open area beside the centered node name. */
+.reeded-flag-band > svg:first-child { flex-grow: 4; }
+
+.reeded-flag-band > img {
+  flex: none;
+  height: 100%;
+  width: auto;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+}
+
+/* One highlight and shadow per flute, independent of the artwork underneath. */
+.workspace-reeded-flag::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, #e7efff28, #dbe8ff11 15%, #0a0c152b 70%, #080b147a)
+    left top / calc(100% / 43) 100% repeat-x;
+}

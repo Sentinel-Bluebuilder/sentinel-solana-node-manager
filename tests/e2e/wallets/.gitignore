@@ -1,0 +1,7 @@
+wallets.json
+key-*.json
+state.json
+data-*/
+app/
+shots/
+results.txt

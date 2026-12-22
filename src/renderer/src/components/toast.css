@@ -1,0 +1,107 @@
+/* ─── Toast ───
+   Design standard, section F. Glass card with a soft light in the status colour at its top corner.
+   Every distance here was measured on the drawn icon, not on its box: the icon sits on the middle of
+   the title, and the icon and the close cross stand 17 px from the left, top and right edges.
+   Change a size here and measure again (design standard, docs/toast-dialog-review/source/measure-all.js). */
+
+.toast {
+  --tone: var(--accent);
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) 26px;
+  column-gap: 12px;
+  align-items: start;
+  overflow: hidden;
+  padding: 14px 10px 14px 14px;
+  color: var(--text);
+  border: 1px solid var(--border-hover);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--bg-card-solid) 80%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: var(--shadow-lg), inset 0 1px 0 color-mix(in srgb, var(--text) 7%, transparent);
+}
+.toast::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(260px circle at 0 0, color-mix(in srgb, var(--tone) 15%, transparent), transparent 70%);
+}
+.toast > * { position: relative; }
+.toast[data-tone='success'] { --tone: var(--green); }
+.toast[data-tone='error'] { --tone: var(--red); }
+.toast[data-tone='warn'] { --tone: var(--yellow); }
+
+.toast-mark {
+  display: grid;
+  place-items: center;
+  inline-size: 22px;
+  block-size: 22px;
+  margin-block-start: 0.5px;
+  color: var(--tone);
+}
+.toast[data-tone='info'] .toast-mark { color: var(--accent-bright); }
+.toast[data-tone='warn'] .toast-mark { margin-block-start: 1px; }
+.toast-spin {
+  inline-size: 18px;
+  block-size: 18px;
+  border: 2px solid var(--border-strong);
+  border-block-start-color: var(--accent-bright);
+  border-radius: 50%;
+  animation: toast-spin 0.9s linear infinite;
+}
+@keyframes toast-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .toast-spin { animation-duration: 2.4s; } }
+
+.toast-main { min-inline-size: 0; }
+.toast-title {
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 22px;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.toast-body {
+  margin-block-start: 1px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+/* A path, an address or a command: the only mono line in a toast. */
+.toast-data {
+  margin-block-start: 6px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-dim);
+  word-spacing: 0;
+  overflow-wrap: anywhere;
+}
+.toast-action {
+  min-block-size: 28px;
+  margin-block-start: 8px;
+  padding: 0 11px;
+  border: 1px solid var(--border-hover);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.toast-action:hover { background: var(--bg-card-hover); }
+
+.toast-x {
+  display: grid;
+  place-items: center;
+  inline-size: 26px;
+  block-size: 26px;
+  margin-block-start: -2px;
+  border-radius: 8px;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.toast-x:hover { background: var(--bg-card-hover); color: var(--text); }

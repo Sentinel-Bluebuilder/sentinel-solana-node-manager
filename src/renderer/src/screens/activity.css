@@ -1,0 +1,90 @@
+/* ─── Activity: the My Nodes list structure (nodes.css) plus what only this page needs ─── */
+
+.ac-query-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 12px 16px 2px;
+}
+.ac-query-row .ac-search { flex: 1 1 230px; }
+.ac-query-row .nd-protocol { min-inline-size: 0; max-inline-size: 100%; }
+.ac-query-row .nd-protocol .name-select { inline-size: min(150px, 100%); min-inline-size: 0; }
+.ac-types { flex-wrap: wrap; }
+
+.ac-table {
+  --ac-cell-inset: 10px;
+  table-layout: fixed;
+  min-inline-size: 600px;
+}
+.tbl.ac-table thead th,
+.tbl.ac-table tbody td:not([colspan]) { padding-inline: var(--ac-cell-inset); }
+.ac-table .ac-time-col { width: 96px; }
+.ac-table .ac-type-col { width: 174px; }
+.ac-table .ac-node-col { width: clamp(116px, 11vw, 144px); }
+.ac-table .ac-amount-col { width: clamp(120px, 10vw, 144px); }
+.ac-table .ac-transaction-col { width: 120px; }
+.tbl.ac-table thead th.ac-type-col,
+.tbl.ac-table tbody td.ac-type-col { padding-inline: 3px; }
+.tbl.ac-table thead .ac-event-col {
+  padding-inline-start: calc(var(--ac-cell-inset) + 18px);
+  text-align: start;
+}
+.tbl.ac-table .ac-event-cell { text-align: start; }
+.ac-event-content { display: flex; align-items: flex-start; gap: 10px; }
+.ac-event-text { flex: 1; min-inline-size: 0; }
+.ac-table .ac-node-cell .act-link { display: inline-block; vertical-align: middle; text-align: center; }
+.ac-table td:not([colspan]) { overflow-wrap: anywhere; }
+.ac-event-date { display: none; }
+.tbl.ac-table .ac-status-row:hover { background: transparent; }
+.ac-status-row .empty-state { padding-block: 40px; }
+
+.ac-page { min-height: 0; }
+.ac-page .ac-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.ac-page .ac-card > :not(.ac-scroll) { flex: none; }
+.ac-page .ac-scroll { min-height: 0; }
+.ac-ten { --tbl-row-tall: auto; }
+.tbl.ac-ten tbody td { padding-block: 2px; }
+.ac-ten .tbl-line { line-height: 16px; }
+.ac-ten .tbl-sub { line-height: 14px; }
+
+/* Ten different dates must occupy the same space as ten events from today. */
+.ac-ten.ac-multiple-days .ac-day { display: none; }
+.ac-ten.ac-multiple-days .ac-event-date {
+  display: block;
+  font: 11px/14px var(--font-ui);
+  color: var(--text-dim);
+}
+
+@media (max-height: 800px) {
+  main:has(.ac-page) { padding-block: 8px !important; }
+  .ac-page { gap: 6px; }
+  .ac-page .ac-query-row { padding-block: 6px 0; }
+  .ac-page .nd-filters { padding-block: 4px; }
+  .ac-page .ac-table thead th { padding-block: 4px; }
+  .ac-page .ac-table .ac-day td { padding-block: 2px; }
+  .ac-page .ac-ten tbody td { padding-block: 1px; }
+  .ac-ten .mono-inline { line-height: 14px; }
+}
+
+/* Day divider inside the table. */
+.ac-table .ac-day td {
+  padding: 10px 16px 6px;
+  background: var(--bg-card-solid);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: start;
+  cursor: default;
+}
+.ac-table .ac-day td span {
+  margin-inline-start: 16px;
+  color: var(--text-dim);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.ac-table .ac-day:hover td { background: var(--bg-card-solid); }

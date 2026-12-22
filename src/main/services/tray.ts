@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, Tray, nativeImage, Notification } from 'electron';
 import path from 'node:path';
 import { log } from './logger';
-import { listNodes, stopNode } from './node-manager';
+import { mainText } from './main-text';
 import { getSettings, updateSettings } from './settings';
 
 let tray: Tray | null = null;
@@ -42,36 +42,16 @@ function hideWindow(): void {
   win.hide();
 }
 
-async function quitApp(): Promise<void> {
-  const settings = await getSettings();
-  if (settings.stopNodesOnQuit) {
-    try {
-      const nodes = await listNodes();
-      const running = nodes.filter((n) => (n.status === 'online' || n.status === 'loading') && !n.removalStage);
-      for (const n of running) {
-        try {
-          await stopNode(n.id);
-        } catch (err) {
-          log.warn('tray quit: stopNode failed', { nodeId: n.id, err: String(err) });
-        }
-      }
-    } catch (err) {
-      log.warn('tray quit: listNodes failed', { err: String(err) });
-    }
-  }
-  realQuit = true;
-  app.quit();
-}
-
 function buildMenu(): Menu {
   return Menu.buildFromTemplate([
-    { label: 'Show Dashboard', click: () => showWindow() },
-    { label: 'Hide Window', click: () => hideWindow() },
+    { label: mainText().show, click: () => showWindow() },
+    { label: mainText().hide, click: () => hideWindow() },
     { type: 'separator' },
     {
-      label: 'Quit Sentinel Node Manager',
+      label: mainText().quit,
       click: () => {
-        void quitApp();
+        realQuit = true;
+        app.quit(); // index.ts stops the nodes first when Settings says so
       },
     },
   ]);
@@ -98,6 +78,11 @@ export function createAppTray(windowGetter: () => BrowserWindow | null): Tray | 
   return tray;
 }
 
+/** Redraw the menu after the language changed. */
+export function refreshTrayMenu(): void {
+  tray?.setContextMenu(buildMenu());
+}
+
 export function destroyAppTray(): void {
   if (tray) {
     tray.destroy();
@@ -116,8 +101,8 @@ export async function maybeShowTrayHint(): Promise<void> {
   try {
     if (Notification.isSupported()) {
       new Notification({
-        title: 'Sentinel Node Manager is still running',
-        body: 'Your node keeps running in the background. Right-click the tray icon to quit.',
+        title: mainText().stillRunning,
+        body: mainText().stillRunningBody,
         icon: resolveTrayIcon(),
         silent: false,
       }).show();

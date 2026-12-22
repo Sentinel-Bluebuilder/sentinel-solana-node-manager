@@ -55,6 +55,7 @@ if (flags.help) {
       '',
       'Env:',
       '  SENTINEL_NODE_MANAGER_CLI_ENDPOINT  override the discovered pipe/socket path',
+      '  SNM_APP_PASSWORD                    the app password, when the app has one (else asked at the keyboard)',
     ].join('\n'),
   );
   process.exit(0);
@@ -118,6 +119,7 @@ let mode = null; // 'active' | 'watcher'
 let exiting = false;
 let pending = false; // a 'run' is in flight
 const queued = []; // lines received while a run is in flight (piped stdin)
+let leaving = false; // `exit` or end of input seen: finish what was asked, then leave
 let rl = null;
 
 socket.on('error', (err) => {
@@ -128,9 +130,28 @@ socket.on('error', (err) => {
   process.exit(1);
 });
 
-socket.on('connect', () => {
-  send({ type: 'hello', client: flags.agent ? 'agent' : 'shell' });
-});
+// An app with a password lets the command line in only with it (scripts: SNM_APP_PASSWORD; else asked here).
+let appPassword = process.env.SNM_APP_PASSWORD || undefined;
+const hello = () => send({ type: 'hello', client: flags.agent ? 'agent' : 'shell', ...(appPassword ? { password: appPassword } : {}) });
+
+socket.on('connect', hello);
+
+/** Reads a line without showing it. */
+function askHidden(question) {
+  return new Promise((resolve) => {
+    const ask = readline.createInterface({ input: process.stdin, output: process.stderr, terminal: true });
+    const write = ask._writeToOutput;
+    ask._writeToOutput = (text) => {
+      if (text.includes(question)) write.call(ask, text);
+    };
+    ask.question(question, (answer) => {
+      ask._writeToOutput = write;
+      process.stderr.write('\n');
+      ask.close();
+      resolve(answer);
+    });
+  });
+}
 
 // ─── line buffer ─────────────────────────────────────────────────────────────
 
@@ -193,6 +214,22 @@ function handleMessage(raw) {
     return;
   }
 
+  if (msg.type === 'auth-required') {
+    console.error(yellow(msg.error || 'This app has a password.'));
+    if (!msg.retry || !process.stdin.isTTY) {
+      if (!process.stdin.isTTY) console.error('Set SNM_APP_PASSWORD to the app password to run commands from a script.');
+      exiting = true;
+      process.exitCode = 4;
+      socket.end();
+      return;
+    }
+    void askHidden('App password: ').then((answer) => {
+      appPassword = answer;
+      hello();
+    });
+    return;
+  }
+
   if (msg.type === 'busy') {
     console.error(yellow(`busy: held by ${msg.holder}. you are read-only.`));
     return;
@@ -215,12 +252,16 @@ function handleMessage(raw) {
     if (flags.oneShot != null) {
       exiting = true;
       send({ type: 'bye' });
-      process.exitCode = msg.ok ? 0 : 1;
+      process.exitCode = msg.ok && !actionFailed(msg.text) ? 0 : 1;
       return;
     }
     if (queued.length > 0) {
       pending = true;
       send({ type: 'run', line: queued.shift() });
+      return;
+    }
+    if (leaving) {
+      leave();
       return;
     }
     if (rl) rl.prompt();
@@ -230,6 +271,19 @@ function handleMessage(raw) {
   if (msg.type === 'goodbye') {
     exiting = true;
     return;
+  }
+}
+
+/** A command that ran but reports { "ok": false } (a refused send, a failed withdraw) is a failure to a script. */
+function actionFailed(text) {
+  if (typeof text !== 'string' || !text.startsWith('{')) return false;
+  try {
+    const r = JSON.parse(text);
+    // docker.start answers `started`, docker.quit and docker.forceQuit answer `quit`.
+    return r.ok === false || r.started === false || r.quit === false;
+  } catch (err) {
+    console.error(dim(`reply is not JSON: ${err.message}`));
+    return false;
   }
 }
 
@@ -253,12 +307,26 @@ function printEvent(ev) {
       return;
     case 'info':
     default:
-      console.log(dim(tag), dim(ev.text));
+      // Status lines go to stderr, so `-e` and piped output stay plain JSON.
+      console.error(dim(tag), dim(ev.text));
       return;
   }
 }
 
 // ─── repl ────────────────────────────────────────────────────────────────────
+
+function leave() {
+  if (exiting) return;
+  exiting = true;
+  send({ type: 'bye' });
+  socket.end();
+}
+
+/** Piped input ends long before its commands do: their replies must not be lost. At a keyboard, leave at once. */
+function leaveWhenDone() {
+  leaving = true;
+  if (process.stdin.isTTY || (!pending && queued.length === 0)) leave();
+}
 
 function startRepl() {
   if (mode === 'watcher') {
@@ -279,16 +347,15 @@ function startRepl() {
   });
 
   rl.on('line', (raw) => {
+    if (leaving) return; // nothing after `exit` runs
     const line = raw.trim();
     if (!line) {
       rl.prompt();
       return;
     }
     if (line === 'exit' || line === 'quit') {
-      exiting = true;
-      send({ type: 'bye' });
+      leaveWhenDone();
       rl.close();
-      socket.end();
       return;
     }
     if (pending) {
@@ -305,13 +372,7 @@ function startRepl() {
     rl.prompt();
   });
 
-  rl.on('close', () => {
-    if (!exiting) {
-      exiting = true;
-      send({ type: 'bye' });
-      socket.end();
-    }
-  });
+  rl.on('close', () => leaveWhenDone());
 
   rl.prompt();
 }

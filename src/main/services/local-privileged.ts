@@ -25,7 +25,11 @@ async function sudo(args: string[], timeoutMs = 30_000): Promise<string> {
   if (sudoUsable === undefined) sudoUsable = (await run(['sudo', '-n', 'cat', '/dev/null'], 15_000)).code === 0;
   if (!sudoUsable) throw new Error(localSudoMissingError(os.userInfo().username));
   const r = await run(['sudo', '-n', ...args], timeoutMs);
-  if (r.code !== 0) throw new Error(`sudo ${args[0]} ${args[args.length - 1]} failed: ${r.stderr.trim() || `exit ${r.code}`}`);
+  if (r.code !== 0) {
+    // P1: sudo's and the tool's own words go to the log; the person reads which file and what to do.
+    log.warn('sudo step failed', { tool: args[0], path: args[args.length - 1], code: r.code, stderr: r.stderr.trim().slice(-300) });
+    throw new Error(`This computer refused a step on ${args[args.length - 1]} as administrator. The details are in the app's log. Check the file's permissions and the sudo rule, then try again.`);
+  }
   return r.stdout;
 }
 

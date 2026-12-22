@@ -1,84 +1,120 @@
 name: Release
 
-# Push a semver tag (e.g. `v0.1.0`) to build all three OS bundles and
-# attach them to a GitHub Release. electron-updater reads the same
-# release, so tagged builds are what end-users get as in-app updates.
+# Push a version tag (v0.3.4) in the public repository: GitHub builds every installer from that commit, signs
+# a statement about where the files come from, and puts them in a DRAFT release. A person publishes the draft.
+# Publishing last matters: once releases are locked (immutable), their files can never be changed again.
 #
-# workflow_dispatch is a dry-run: it builds everything but does not
-# publish, so you can sanity-check the pipeline without cutting a release.
+# workflow_dispatch builds everything and publishes nothing.
+#
+# The GitHub Verify page in the app checks exactly this file, at exactly that tag. Renaming it, or moving the
+# signing to another workflow, makes the check fail (src/main/services/attestation.ts, docs/GITHUB-VERIFY.md).
 on:
   push:
     tags:
       - 'v*.*.*'
-      # RC tags (v0.3.2-rc12) are built and verified on the build box; a CI draft beside the box
-      # draft had different files and could be picked up by mistake (NM032).
+      # RC tags (v0.3.2-rc12) are built and verified on the build box (NM032).
       - '!v*-rc*'
   workflow_dispatch:
 
-permissions:
-  contents: write
+# Each job gets only what it needs.
+permissions: {}
 
 jobs:
   build:
     name: ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            target: --mac
-            artifact: macos
-          - os: windows-latest
-            target: --win
-            artifact: windows
-          - os: ubuntu-latest
-            target: --linux
-            artifact: linux
-
+          - { os: win, runner: windows-latest, x64: release/win-unpacked, arm64: release/win-arm64-unpacked }
+          - { os: linux, runner: ubuntu-latest, x64: release/linux-unpacked, arm64: release/linux-arm64-unpacked }
+          - { os: mac, runner: macos-latest, x64: release/mac, arm64: release/mac-arm64 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      # No certificate yet: never pick one up from the machine.
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      NM_BUILD_COMMIT: ${{ github.sha }}
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 20
-          cache: npm
-
-      # GitHub's default Python on runners is 3.12+, which removed
-      # `distutils` — node-gyp's bundled gyp still imports it, so pin to
-      # 3.11 to keep better-sqlite3's configure step working.
-      - uses: actions/setup-python@v5
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          python-version: '3.11'
+          node-version: 24
+          # No cache: a release is built from the lock file alone.
+          package-manager-cache: false
 
-      - name: Install npm deps
-        run: npm ci
+      - name: The tag and the version agree
+        if: startsWith(github.ref, 'refs/tags/')
+        run: test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
 
-      - name: Build renderer + main bundles
-        run: npm run build
+      - run: npm ci
+      - run: npm run build
+      - name: Package
+        run: npx --no-install electron-builder --${{ matrix.os }} --publish never
 
-      - name: Package + publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Skip the auto-discovery that would otherwise try to sign with
-          # a random keychain cert on the macOS runner. electron-builder.yml
-          # already sets identity: null but this belt-and-braces it.
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-        run: >
-          npx --no-install electron-builder ${{ matrix.target }}
-          --publish ${{ startsWith(github.ref, 'refs/tags/') && 'always' || 'never' }}
+      - name: List the files people will have installed
+        run: |
+          mkdir -p dist
+          for arch in x64 arm64; do
+            dir="${{ matrix.x64 }}"; [ "$arch" = arm64 ] && dir="${{ matrix.arm64 }}"
+            if [ "${{ matrix.os }}" = mac ]; then dir="$(ls -d "$dir"/*.app)/Contents"; fi
+            node tools/release-files.mjs "$dir" ${{ matrix.os }} "$arch" "$GITHUB_SHA" dist
+          done
+          shopt -s nullglob
+          cp release/*.{exe,dmg,zip,AppImage,deb,rpm} dist/
+          ls -l dist
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.artifact }}
-          path: |
-            release/*.dmg
-            release/*.zip
-            release/*.exe
-            release/*.AppImage
-            release/*.deb
-            release/*.yml
-            release/*.blockmap
-          if-no-files-found: ignore
+          name: release-${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
           retention-days: 14
+
+  sign:
+    name: Sign and draft
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/') && github.repository == 'Sentinel-Bluebuilder/sentinel-solana-node-manager'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Runs no code of the project or its packages: only this job can sign and write to a release.
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Parts list and checksums
+        run: |
+          npm sbom --package-lock-only --omit dev --sbom-format spdx > "dist/SBOM-$GITHUB_REF_NAME.spdx.json"
+          cd dist
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+
+      - name: Sign where the files come from
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes "Built by GitHub from commit $GITHUB_SHA. Write the notes, then publish." dist/*

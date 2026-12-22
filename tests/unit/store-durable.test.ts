@@ -29,7 +29,9 @@ beforeEach(() => {
   info.mockClear();
 });
 
-describe('store durability (NM032)', () => {
+// Each test imports the store afresh (vi.resetModules): about 2 s on a shared Windows runner, and one went past the
+// 5 s default there with the whole suite running beside it (CI 12-20). These check behaviour, not speed.
+describe('store durability (NM032)', { timeout: 30_000 }, () => {
   it('store.json missing but a backup exists: restores the backup and logs it to app.log', async () => {
     writeFileSync(BAK, JSON.stringify(good));
     const { readStore } = await fresh();

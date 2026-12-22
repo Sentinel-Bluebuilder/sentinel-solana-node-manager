@@ -1,13 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
-import { MIcon } from '../components/MIcon';
-import { GetStarted } from '../components/GetStarted';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { NetworkView } from '../../../shared/types';
 import { useApp } from '../store/app';
-import { fmtDVPN, relativeTime } from '../lib/format';
+import { usageBytes } from '../../../shared/usage';
+import { nodeHealth } from '../../../shared/node-health';
+import { relativeTime } from '../lib/format';
+import type { HomeData } from './overview/shared';
+import { Horizon } from './overview/horizon';
+import { connectedToAll } from '../lib/users';
+import { onNodeRead } from '../lib/node-read';
+import { keepAnswer, keptAnswer } from '../lib/kept-answers';
+import { t } from '../i18n';
 
 export function Overview() {
   const {
     nodes,
+    nodesRead,
+    nodesReadFailed,
     events,
+    wallet,
     navigate,
     refreshWallet,
     refreshNodes,
@@ -18,7 +28,7 @@ export function Overview() {
 
   useEffect(() => {
     for (const n of nodes) {
-      if (!liveStatuses[n.id]) void refreshStatus(n.id);
+      if (!liveStatuses[n.id]) void refreshStatus(n.id).catch((err: unknown) => console.warn('node status not read', err));
     }
     // Push updates via onLiveStatus keep liveStatuses fresh; we only prime
     // entries that have never been seen. Intentionally exclude liveStatuses
@@ -27,18 +37,95 @@ export function Overview() {
   }, [nodes, refreshStatus]);
 
   const totals = useMemo(() => {
-    let peers = 0;
-    let reachable = 0;
+    let online = 0;
+    let pending = 0;
+    let earned: number | null = null;
     for (const n of nodes) {
       const s = liveStatuses[n.id];
-      if (s?.reachable) {
-        reachable++;
-        peers += s.sessions;
+      if (s && nodeHealth(n, s).state === 'online') {
+        online++;
       }
+      pending += s?.revenueDVPN ?? 0;
+      if (s?.earnedDVPN !== undefined) earned = (earned ?? 0) + s.earnedDVPN;
     }
-    const liquidBalance = nodes.reduce((sum, n) => sum + n.balanceDVPN, 0);
-    return { peers, liquidBalance, reachable };
+    const earnings = nodes.reduce((sum, n) => sum + n.balanceDVPN, 0);
+    // Undefined when no node's sessions could be read: the count is unknown, not 0.
+    const answered = nodes.filter((n) => liveStatuses[n.id]).length;
+    return { connected: connectedToAll(nodes, liveStatuses), online, pending, earnings, earned, answered };
   }, [nodes, liveStatuses]);
+
+  // Nodes online and Users now add up node answers as they arrive: after a reload they counted up 0 → 1 → 113 of
+  // 120 (screen audit 2026-12-16). Until every node has answered (15 s at most) the last complete figures stay,
+  // or "—" when there are none yet.
+  const [waitedOut, setWaitedOut] = useState(false);
+  useEffect(() => {
+    const id = window.setTimeout(() => setWaitedOut(true), 15_000);
+    return () => window.clearTimeout(id);
+  }, []);
+  // The list counts as in once it was read or holds nodes (a list read before this window opened).
+  const listIn = nodesRead || nodes.length > 0;
+  const complete = listIn && (totals.answered >= nodes.length || waitedOut);
+  type Counts = { online: number; total: number; connected: typeof totals.connected };
+  const live: Counts = { online: totals.online, total: nodes.length, connected: totals.connected };
+  useEffect(() => {
+    if (complete) keepAnswer('home:counts', live);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `live` is new each render; these are its parts
+  }, [complete, totals.online, nodes.length, totals.connected]);
+  const counts: Counts | null = complete ? live : keptAnswer<Counts>('home:counts') ?? null;
+
+  // The figure on this page is the same as on Earnings: everything on record, nodes that were
+  // removed included. The sum over the nodes still managed (above) would fall when a node is
+  // removed; it is only the fallback while the record has not answered. Read again when it moves.
+  const [recorded, setRecorded] = useState<number | null>(() => keptAnswer<number>('home:recorded') ?? null);
+  const [recordFailed, setRecordFailed] = useState(false);
+  useEffect(() => {
+    // Read once the node list is in: read before it, the record answered 0 and the figure showed 0.00 before the
+    // real sum (screen audit 2026-12-16).
+    if (!listIn) return undefined;
+    let stale = false;
+    Promise.resolve()
+      .then(() => window.api.earnings.summary({ range: 'all', split: 'none' }))
+      .then(
+        (sum) => {
+          keepAnswer('home:recorded', sum.lifetime);
+          if (!stale) {
+            setRecorded(sum.lifetime);
+            setRecordFailed(false);
+          }
+        },
+        (err: unknown) => {
+          console.warn('home: earnings record not read', err);
+          if (!stale) setRecordFailed(true);
+        },
+      );
+    return () => {
+      stale = true;
+    };
+  }, [totals.earned, nodes.length, listIn]);
+  // Data of the last 24 hours from the usage record, as on the Usage page; read again when a node was read.
+  const [dayBytes, setDayBytes] = useState<Record<string, number> | undefined>(undefined);
+  useEffect(() => {
+    let stale = false;
+    const load = () =>
+      Promise.resolve()
+        .then(() => window.api.usage.nodes({ range: '24h' }))
+        .then(
+          (rows) => {
+            if (!stale) setDayBytes(Object.fromEntries(rows.map((r) => [r.nodeId, usageBytes(r)])));
+          },
+          (err: unknown) => console.warn('home: usage record not read', err),
+        );
+    void load();
+    const stop = onNodeRead(() => void load());
+    return () => {
+      stale = true;
+      stop();
+    };
+  }, [nodes.length]);
+
+  // The record's own total (it includes removed nodes). The sum over node answers grows while they arrive, so it is
+  // shown only when the record cannot be read (it showed 956K, then 125.71M, then 133.79M after a reload).
+  const earnedShown = recorded !== null ? Math.max(recorded, totals.earned ?? 0) : recordFailed ? totals.earned : null;
 
   const [lastRefreshed, setLastRefreshed] = useState<number>(() => Date.now());
   const [now, setNow] = useState<number>(() => Date.now());
@@ -47,273 +134,61 @@ export function Overview() {
     return () => clearInterval(id);
   }, []);
 
-  const refreshAll = () => {
-    void refreshWallet();
-    void refreshNodes();
-    void refreshEvents();
-    for (const n of nodes) void refreshStatus(n.id);
-    setLastRefreshed(Date.now());
+  // The public network snapshot is kept only while this page is open.
+  const [network, setNetwork] = useState<NetworkView | null>(null);
+  const [networkState, setNetworkState] = useState<HomeData['networkState']>('loading');
+  const loadNetwork = useCallback((force = false) => {
+    window.api.nodes.network(force).then(
+      (snap) => {
+        setNetwork(snap);
+        setNetworkState('ready');
+      },
+      (err: unknown) => {
+        console.warn('home: network read failed', err);
+        setNetworkState((prev) => (prev === 'ready' ? 'ready' : 'unavailable'));
+      },
+    );
+  }, []);
+  useEffect(() => {
+    loadNetwork();
+  }, [loadNetwork]);
+
+  const data: HomeData = {
+    nodes,
+    events,
+    wallet,
+    statuses: liveStatuses,
+    network: network?.nodes ?? null,
+    networkAccounts: network?.accounts,
+    networkAt: network?.fetchedAt ?? null,
+    networkState,
+    ...totals,
+    online: counts?.online ?? null,
+    listIn,
+    connected: counts ? counts.connected : undefined,
+    dayBytes,
+    earned: earnedShown,
+    total: counts?.total ?? nodes.length,
+    hasNodes: nodes.length > 0,
+    stale: Math.floor((now - lastRefreshed) / 1000) > 90,
+    updated: relativeTime(new Date(lastRefreshed).toISOString()),
+    refresh: () => {
+      void refreshWallet();
+      void refreshNodes();
+      void refreshEvents();
+      for (const n of nodes) void refreshStatus(n.id, true).catch((err: unknown) => console.warn('node status not read', err));
+      loadNetwork(true);
+      setLastRefreshed(Date.now());
+    },
+    go: navigate,
   };
 
-  const staleSeconds = Math.floor((now - lastRefreshed) / 1000);
-  const stale = staleSeconds > 90;
-  const hasNodes = nodes.length > 0;
-
   return (
-    <div className="flex flex-col gap-4">
-      <GetStarted />
-      {/* Hero */}
-      <div
-        className="relative"
-        style={{
-          background:
-            'radial-gradient(ellipse at top left, color-mix(in srgb, var(--accent) 18%, transparent) 0%, transparent 55%), radial-gradient(ellipse at bottom right, color-mix(in srgb, var(--accent) 10%, transparent) 0%, transparent 60%), var(--bg-input)',
-          border: '1px solid var(--border)',
-          borderRadius: 'var(--radius)',
-          padding: 'clamp(20px, 2.6vw, 32px) clamp(18px, 2.4vw, 28px)',
-          containerType: 'inline-size',
-        }}
-      >
-        <div className="flex flex-col items-center text-center gap-2">
-          <h1
-            className="font-semibold"
-            style={{
-              color: 'var(--text)',
-              fontFamily:
-                'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
-              fontSize: 'clamp(18px, 3.4cqi, 32px)',
-              lineHeight: 1.15,
-              letterSpacing: '-0.01em',
-              margin: 0,
-              maxWidth: '100%',
-              textWrap: 'balance',
-            }}
-          >
-            Secure Bandwidth for Anyone, Anywhere in the World
-          </h1>
-          <div
-            className="text-sm"
-            style={{
-              color: 'var(--text-muted)',
-              maxWidth: 580,
-              marginTop: 6,
-              lineHeight: 1.5,
-            }}
-          >
-            Spin up nodes, sell capacity, and earn tDVPN straight from your machine.
-            <br />
-            Your keys, your hardware, your terms.
-          </div>
-          <div className="flex items-center justify-center gap-3 mt-4 flex-wrap">
-            <button
-              className="btn btn-primary"
-              onClick={() => navigate({ name: 'deploy-local' })}
-              style={{ fontSize: 14, padding: '10px 18px', height: 'auto' }}
-            >
-              <MIcon name="rocket_launch" size={16} />
-              {hasNodes ? 'Deploy another node' : 'Deploy your first node'}
-            </button>
-            <button
-              className="btn btn-secondary"
-              onClick={() => navigate({ name: 'wallet' })}
-              style={{ fontSize: 14, padding: '10px 18px', height: 'auto' }}
-            >
-              <MIcon name="account_balance_wallet" size={16} />
-              Wallet
-            </button>
-            <button
-              className="btn btn-ghost"
-              onClick={refreshAll}
-              title="Refresh all"
-              style={{ fontSize: 14, padding: '10px 18px', height: 'auto' }}
-            >
-              <MIcon name="refresh" size={16} />
-              Refresh
-            </button>
-          </div>
-
-          <div
-            className="flex items-center justify-center mt-3"
-            style={{ fontSize: 12 }}
-          >
-            <span style={{ color: stale ? 'var(--yellow)' : 'var(--text-dim)' }}>
-              {stale ? 'Stale · ' : 'Updated '}
-              {relativeTime(new Date(lastRefreshed).toISOString())}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* KPI strip */}
-      <div className="grid grid-cols-12 gap-3">
-        <Kpi
-          icon="public"
-          label="Connected peers"
-          value={totals.peers.toString()}
-          tone="accent"
-          hint={hasNodes ? 'live VPN sessions' : 'deploy to start'}
-        />
-        <Kpi
-          icon="dns"
-          label="Nodes online"
-          value={`${totals.reachable}/${nodes.length || 0}`}
-          tone={totals.reachable === nodes.length && hasNodes ? 'green' : 'accent'}
-          hint={hasNodes ? `${nodes.length} total` : 'none deployed'}
-        />
-        <Kpi
-          icon="payments"
-          label="Operator earnings"
-          value={`${fmtDVPN(totals.liquidBalance)} tDVPN`}
-          tone="green"
-          hint="across all nodes"
-        />
-        <Kpi
-          icon="history"
-          label="Activity"
-          value={events.length.toString()}
-          tone="default"
-          hint={events[0] ? relativeTime(events[0].timestamp) : 'no events yet'}
-        />
-      </div>
-
-      {/* Quick actions */}
-      <div className="grid grid-cols-12 gap-3">
-        <ActionTile
-          title="Deploy locally"
-          desc="Run a node in Docker on this machine."
-          icon="desktop_windows"
-          onClick={() => navigate({ name: 'deploy-local' })}
-        />
-        <ActionTile
-          title="Deploy over SSH"
-          desc="Provision a remote VPS as a node."
-          icon="dns"
-          onClick={() => navigate({ name: 'deploy-ssh' })}
-        />
-        <ActionTile
-          title="Batch deploy"
-          desc="Roll out many SSH targets in one pass."
-          icon="grid_view"
-          onClick={() => navigate({ name: 'deploy-ssh-batch' })}
-        />
-        <ActionTile
-          title="Automate via CLI"
-          desc="Headless control of every action."
-          icon="terminal"
-          onClick={() => navigate({ name: 'cli' })}
-        />
-      </div>
-
+    <div className="flex flex-col" style={{ gap: 16, minHeight: 'calc(100vh - var(--header-h) - 42px)' }}>
+      {nodesReadFailed && <p className="er-stale" role="status">
+        {t('The node list could not be read')} <button type="button" className="btn btn-ghost btn-sm" onClick={() => void refreshNodes()}>{t('Retry')}</button>
+      </p>}
+      <Horizon d={data} />
     </div>
   );
 }
-
-interface KpiProps {
-  icon: string;
-  label: string;
-  value: string;
-  hint: string;
-  tone: 'default' | 'accent' | 'green';
-}
-
-function Kpi({ icon, label, value, hint, tone }: KpiProps) {
-  const tint =
-    tone === 'green'
-      ? 'var(--green)'
-      : tone === 'accent'
-        ? 'var(--accent)'
-        : 'var(--text-muted)';
-  return (
-    <div
-      className="col-span-6 lg:col-span-3 flex flex-col items-center text-center"
-      style={{
-        background: 'var(--bg-input)',
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius)',
-        padding: '14px 16px',
-        gap: 6,
-      }}
-    >
-      <div
-        className="h-9 w-9 rounded-md grid place-items-center flex-shrink-0"
-        style={{
-          background: `color-mix(in srgb, ${tint} 15%, transparent)`,
-          color: tint,
-        }}
-      >
-        <MIcon name={icon} size={18} />
-      </div>
-      <div className="w-full min-w-0">
-        <div
-          className="text-[10px] uppercase tracking-wider"
-          style={{ color: 'var(--text-dim)' }}
-        >
-          {label}
-        </div>
-        <div
-          className="text-lg font-semibold leading-tight truncate"
-          style={{ color: 'var(--text)' }}
-          title={value}
-        >
-          {value}
-        </div>
-        <div
-          className="text-[11px] truncate"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          {hint}
-        </div>
-      </div>
-    </div>
-  );
-}
-
-interface ActionTileProps {
-  title: string;
-  desc: string;
-  icon: string;
-  onClick: () => void;
-}
-
-function ActionTile({ title, desc, icon, onClick }: ActionTileProps) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="col-span-12 sm:col-span-6 lg:col-span-3 transition-colors group flex flex-col items-center text-center"
-      style={{
-        background: 'var(--bg-input)',
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius)',
-        padding: '12px 16px',
-        cursor: 'pointer',
-        gap: 6,
-      }}
-    >
-      <div
-        className="rounded-md grid place-items-center"
-        style={{
-          height: 40,
-          width: 40,
-          background: 'color-mix(in srgb, var(--accent) 15%, transparent)',
-          color: 'var(--accent)',
-        }}
-      >
-        <MIcon name={icon} size={22} />
-      </div>
-      <div
-        className="text-sm font-semibold"
-        style={{ color: 'var(--text)' }}
-      >
-        {title}
-      </div>
-      <div
-        className="text-[11px] leading-snug"
-        style={{ color: 'var(--text-muted)' }}
-      >
-        {desc}
-      </div>
-    </button>
-  );
-}
-

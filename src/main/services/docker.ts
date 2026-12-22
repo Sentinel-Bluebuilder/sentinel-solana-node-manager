@@ -1,9 +1,13 @@
 import Docker from 'dockerode';
+import type { DockerOverview, SentinelContainerSummary, SentinelImageSummary } from '../../shared/types';
+import { diskSpaceSummary } from './docker-disk-space';
+export type { DockerOverview, SentinelContainerSummary, SentinelImageSummary } from '../../shared/types';
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import { createReadStream, createWriteStream } from 'node:fs';
 import path from 'node:path';
+import sharedHomeSeccomp from './seccomp-shared-home.json';
 import os from 'node:os';
 import { log } from './logger';
 import { PREBUILT_IMAGE_SOURCE, PREBUILT_IMAGE_TAG, checkImageHash, prebuiltAssetFor, sizeText } from './prebuilt-image';
@@ -187,6 +191,14 @@ export const DAEMON_SOCKET = `${NODE_HOME}/daemon.sock`;
  */
 
 let client: Docker | null = null;
+/** The socket setting `client` was made with: after a change in Settings the old connection is not used again. */
+let clientSocketSetting = '';
+/** The socket `client` is connected to. */
+let clientSocket = '';
+
+/** DOCKER_HOST for the docker command line, so a build lands in the Docker the app talks to and not in the CLI's default. */
+export const dockerHostFor = (socket: string): string =>
+  /^[\\/]{2}\.[\\/]pipe[\\/]/.test(socket) ? `npipe://${socket.replace(/\\/g, '/')}` : `unix://${socket}`;
 
 function candidateSockets(override: string): string[] {
   if (override) return [override];
@@ -210,26 +222,56 @@ function candidateSockets(override: string): string[] {
     `${os.homedir()}/.colima/default/docker.sock`,  // Colima
     `${os.homedir()}/.colima/docker.sock`,
     `${os.homedir()}/.rd/docker.sock`,              // Rancher Desktop
-    `/run/user/${process.getuid?.() ?? 1000}/docker.sock`, // rootless Linux
-    `/run/user/${process.getuid?.() ?? 1000}/podman/podman.sock`, // rootless Podman
+    ...(process.platform === 'linux'
+      ? [
+          `/run/user/${process.getuid?.() ?? 1000}/docker.sock`, // rootless Docker
+          `/run/user/${process.getuid?.() ?? 1000}/podman/podman.sock`, // rootless Podman
+        ]
+      : []),
   ];
 }
 
 export async function getClient(): Promise<Docker> {
-  if (client) return client;
   const settings = await getSettings();
+  if (client && clientSocketSetting === settings.dockerSocket) return client;
+  client = null;
   const candidates = candidateSockets(settings.dockerSocket);
+  let probeError: Error | undefined;
+  let windowsEngine = '';
   for (const sock of candidates) {
     try {
       const c = new Docker({ socketPath: sock });
       // ping forces a real handshake with the daemon
-      await c.ping();
+      await withDockerTimeout(() => c.ping(), 5_000, 'ping');
+      // Docker Desktop in "Windows containers" mode answers too, but cannot run the Linux node image.
+      const engine = (await withDockerTimeout(() => c.version(), 5_000, 'version')) as { Os?: string };
+      if (engine.Os?.toLowerCase() === 'windows') {
+        windowsEngine = sock;
+        log.info('docker engine runs Windows containers only; skipped', { socket: sock });
+        continue;
+      }
       client = c;
+      clientSocketSetting = settings.dockerSocket;
+      clientSocket = sock;
       log.info('docker connected', { socket: sock });
       return c;
     } catch (err) {
+      // A later missing fallback socket must not hide an error from an existing socket.
+      if (!probeError || ['ENOENT', 'ECONNREFUSED'].includes((probeError as NodeJS.ErrnoException).code ?? '')) {
+        probeError = err as Error;
+      }
       log.debug('docker socket probe failed', { sock, err: (err as Error).message });
     }
+  }
+  if (windowsEngine) {
+    const err = new Error(
+      'Docker is running Windows containers. Nodes run in a Linux container: right-click the Docker Desktop ' +
+        'icon in the taskbar, choose "Switch to Linux containers", then try again.',
+    ) as Error & { reason?: DockerUnreachableReason; desktop?: DockerDesktopStatus; cause?: Error };
+    err.reason = 'windows-containers';
+    err.desktop = await detectDockerDesktop();
+    err.cause = probeError;
+    throw err;
   }
   // Build a user-actionable error that reflects what's actually missing:
   // Docker Desktop not installed, installed-but-not-running, or a Linux
@@ -241,7 +283,8 @@ export async function getClient(): Promise<Docker> {
       : process.platform === 'linux'
         ? 'Could not reach the Docker daemon. Start the Docker Engine (`sudo systemctl start docker`) and try again.'
         : 'Docker Desktop is not installed. Install it from https://www.docker.com/products/docker-desktop/ and try again.',
-  ) as Error & { reason?: DockerUnreachableReason; desktop?: DockerDesktopStatus };
+  ) as Error & { reason?: DockerUnreachableReason; desktop?: DockerDesktopStatus; cause?: Error };
+  err.cause = probeError;
   err.reason = desktop.installed
     ? 'desktop-not-running'
     : process.platform === 'linux'
@@ -255,7 +298,9 @@ export async function getClient(): Promise<Docker> {
 export type DockerUnreachableReason =
   | 'desktop-not-installed'
   | 'desktop-not-running'
-  | 'engine-not-running';
+  | 'engine-not-running'
+  /** Docker Desktop answers but runs Windows containers only; the node image is Linux. */
+  | 'windows-containers';
 
 export interface DockerDesktopStatus {
   /** Docker Desktop is installed on disk (Windows/macOS). Always false on Linux. */
@@ -317,7 +362,8 @@ function dockerDesktopCandidatePaths(): string[] {
     ];
   }
   if (process.platform === 'darwin') {
-    return ['/Applications/Docker.app/Contents/MacOS/Docker Desktop'];
+    // The bundle, not the program inside it: that moved between versions (4.102 nests it one .app deeper).
+    return ['/Applications/Docker.app', path.join(os.homedir(), 'Applications', 'Docker.app')];
   }
   return [];
 }
@@ -363,10 +409,17 @@ export async function startDockerDesktop(): Promise<{
     // `detached: true` + immediate `unref()` lets Docker Desktop survive
     // our app quitting, and avoids Electron waiting on the child handle.
     // `shell: false` + exact path is safe (no user input interpolated).
-    const child = spawn(status.launchPath, [], {
+    // A Mac opens the app bundle with `open`, which ends at once and says whether it worked.
+    const mac = process.platform === 'darwin';
+    const child = spawn(mac ? '/usr/bin/open' : status.launchPath, mac ? ['-a', status.launchPath] : [], {
       detached: true,
       stdio: 'ignore',
       shell: false,
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.once('error', reject);
+      if (mac) child.once('exit', (code) => (code === 0 ? resolve() : reject(new Error('Your Mac could not open Docker Desktop.'))));
+      else child.once('spawn', resolve);
     });
     child.unref();
     log.info('docker desktop launch requested', { launchPath: status.launchPath });
@@ -419,13 +472,31 @@ export function localBuildxVersion(): Promise<{ ok: boolean; output: string }> {
   });
 }
 
+export const HAS_IMAGE_TIMEOUT_MS = 30_000;
+
+/**
+ * Remove a node image no node uses any more (a node moved to a newer one). Never forced: Docker refuses while any
+ * container, running or stopped, was made from it, so another node on that image keeps it. False when refused.
+ */
+export async function removeImage(tag: string): Promise<boolean> {
+  const c = await getClient();
+  try {
+    await withDockerTimeout(() => c.getImage(tag).remove(), 60_000, 'remove a superseded node image');
+    return true;
+  } catch (err) {
+    log.info('superseded node image kept', { tag, err: (err as Error).message });
+    return false;
+  }
+}
+
 export async function hasImage(tag: string): Promise<boolean> {
   const c = await getClient();
   try {
-    const img = c.getImage(tag);
-    await img.inspect();
+    // A Docker that does not answer held the deploy forever here; it is not "no image" either (that downloads one).
+    await withDockerTimeout(() => c.getImage(tag).inspect(), HAS_IMAGE_TIMEOUT_MS, 'read the node image');
     return true;
   } catch (err) {
+    if (/^Docker operation '.*' timed out/.test((err as Error).message)) throw err;
     if (!/no such image|404/i.test((err as Error).message)) log.debug('image inspect failed', { tag, err: (err as Error).message });
     return false;
   }
@@ -466,6 +537,7 @@ export async function ensureImage(
   await fs.writeFile(`${dockerfilePath}.dockerignore`, recipe.dockerignore, 'utf8');
   onLog(`[docker] building ${tag} from ${upstreamDir} (${recipe.kind} tree)`);
 
+  await getClient(); // sets clientSocket
   const args = ['build', ...IMAGE_BUILD_NETWORK, '-f', dockerfilePath, '-t', tag, '--progress=plain'];
   for (const [k, v] of Object.entries(await imageBuildArgs())) args.push('--build-arg', `${k}=${v}`);
   args.push(upstreamDir);
@@ -473,7 +545,7 @@ export async function ensureImage(
   const BUILD_TIMEOUT_MS = 45 * 60 * 1000;
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn('docker', args, { windowsHide: true, env: { ...process.env, DOCKER_BUILDKIT: '1' } });
+      const child = spawn('docker', args, { windowsHide: true, env: { ...process.env, DOCKER_BUILDKIT: '1', DOCKER_HOST: dockerHostFor(clientSocket) } });
       let tail = '';
       let lastLine = '';
       // A stalled download (e.g. MTU, Q0405) fails after BUILD_IDLE_LIMIT_MS of silence, not at 45 min.
@@ -537,7 +609,7 @@ const PREBUILT_DOWNLOAD_TIMEOUT_MS = 30 * 60 * 1000;
  */
 export async function loadPrebuiltImage(onLog: (line: string) => void, signal?: AbortSignal): Promise<void> {
   const c = await getClient();
-  const info = (await c.info()) as { Architecture?: string };
+  const info = (await withDockerTimeout(() => c.info(), 15_000, 'read the Docker architecture')) as { Architecture?: string };
   const asset = prebuiltAssetFor(info.Architecture ?? os.arch());
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dvpnd-image-'));
   const file = path.join(tmpDir, asset.file);
@@ -682,13 +754,42 @@ export const NODE_SYSCTLS: Record<string, string> = {
 export const NODE_LOG_OPTS: Record<string, string> = { 'max-size': '20m', 'max-file': '3' };
 
 /**
- * docker CLI form (remote runtime). The Engine API equivalent of systempaths is
- * MaskedPaths/ReadonlyPaths = []; apparmor=unconfined is accepted by both.
- * AppArmor (Ubuntu's docker-default profile) denies writes under /proc/sys even
- * when the paths are unmasked — found on a live Ubuntu 24.04 host.
+ * AppArmor (Ubuntu's docker-default profile) denies every write under /proc/sys, so the daemon's own
+ * `ip_forward` write fails there (found on a live Ubuntu 24.04 host). What AppArmor protected is kept
+ * read-only by NODE_READONLY_PATHS instead.
  */
-export const NODE_SECURITY_OPT = ['systempaths=unconfined', 'apparmor=unconfined'];
 export const NODE_API_SECURITY_OPT = ['apparmor=unconfined'];
+
+/**
+ * What stays read-only in a node container. dvpnd writes /proc/sys/net/ipv4/ip_forward itself (and IPv6
+ * forwarding), so /proc/sys/net must be writable: net settings belong to the container's own network.
+ * Everything else Docker makes read-only stays so. Until 2026-12-16 the whole list was emptied
+ * (`systempaths=unconfined`); with AppArmor off, a root process in a node could then write
+ * /proc/sys/kernel/core_pattern or /proc/sysrq-trigger and run code as root on the host, the user's own PC
+ * on Linux. Docker's masked paths (/proc/kcore, /proc/keys, …) keep their default: MaskedPaths is left unset.
+ * runc skips a path the kernel does not have.
+ */
+export const NODE_READONLY_PATHS: readonly string[] = [
+  '/proc/bus', '/proc/fs', '/proc/irq', '/proc/sysrq-trigger',
+  '/proc/sys/abi', '/proc/sys/crypto', '/proc/sys/debug', '/proc/sys/dev', '/proc/sys/fs',
+  '/proc/sys/kernel', '/proc/sys/sunrpc', '/proc/sys/user', '/proc/sys/vm',
+];
+
+/** HostConfig fields that let dvpnd set forwarding and nothing else under /proc/sys (Engine API, local and remote). */
+export function nodeProcConfig(platform: NodeJS.Platform = process.platform): { ReadonlyPaths: string[]; SecurityOpt: string[] } {
+  return { ReadonlyPaths: [...NODE_READONLY_PATHS], SecurityOpt: [...NODE_API_SECURITY_OPT, ...sharedHomeSecurityOpt(platform)] };
+}
+
+/**
+ * Docker Desktop on a Mac: the node home is a folder shared from macOS, and there chmod on a unix socket
+ * fails with EINVAL. The daemon does exactly that to its control socket (mode 0660) and exits, so no local
+ * node could start (CLI test 2026-12-13, Docker Desktop 4.102.0). The path is not configurable.
+ * This is Docker's own default seccomp profile (moby/profiles, Apache-2.0) with one change: chmod to 0660
+ * reports success without being done. Only root exists in the container, so the mode protects nothing there.
+ */
+export function sharedHomeSecurityOpt(platform: NodeJS.Platform = process.platform): string[] {
+  return platform === 'darwin' ? [`seccomp=${JSON.stringify(sharedHomeSeccomp)}`] : [];
+}
 
 /**
  * Userspace WireGuard / AmneziaWG (wireguard-go, amneziawg-go) exit on Linux unless
@@ -701,20 +802,71 @@ export function nodeCommand(layout: CliLayout): string[] {
   return nodeCommandFor(layout, NODE_HOME);
 }
 
+/**
+ * On a Mac, Docker Desktop hands TCP packets to the node with an unfinished checksum. The kernel's own
+ * WireGuard does not look, but an AmneziaWG or OpenVPN client drops every such packet: it connects and
+ * gets no data (Intel Mac, Docker Desktop 4.102.0, 2026-12-13). So the node's network recomputes them as
+ * they arrive.
+ *
+ * Everywhere: TCP that a user sends through the node is cut into pieces that fit the relay. OpenVPN runs a
+ * 1500 tunnel the daemon gives no setting for, so its packets outgrow the relay's 1340 and are lost:
+ * the user connects and gets nothing (Windows and Mac, 2026-12-15). 1160 + 40 bytes of TCP/IP + about 70
+ * of OpenVPN and UDP stay under 1340. Off the relay this costs a few percent of speed, and a node moved onto
+ * the relay later needs no new setting.
+ *
+ * The rules live in the container's network, so they are set at every start, before the daemon. A kernel
+ * without them never stops the node.
+ */
+export const NODE_MSS = 1160;
+
+/**
+ * Ubuntu 25.04 and later ship AppArmor profiles for WireGuard's tools that attach by path: `wg-quick` to
+ * /usr/bin/wg-quick and `wg` to /usr/bin/wg. A node container runs unconfined (NODE_API_SECURITY_OPT), and an
+ * unconfined process that runs a program at such a path takes on the host's profile. That profile allows only
+ * Ubuntu's coreutils, so in the Alpine image wg-quick cannot even run readlink: "wg-quick: line 11:
+ * /usr/bin/readlink: Permission denied", exit 126, and no WireGuard node starts (GitHub runner, Ubuntu 26.04,
+ * 2026-12-17). Copies in /usr/local/bin come first in the image's PATH and match no host profile. wg-quick puts
+ * its own folder first in PATH, so it then runs the copied wg too. A failed copy never stops the node.
+ */
+export const NODE_TOOL_COPIES =
+  'for b in wg-quick wg; do if [ -x /usr/bin/$b ] && [ ! -e /usr/local/bin/$b ]; then' +
+  ' cp -p /usr/bin/$b /usr/local/bin/$b || echo "could not copy $b: WireGuard may not start on Ubuntu 25.04 or later"; fi; done';
+
+export function nodeEntrypoint(entrypoint: string[], platform: NodeJS.Platform = process.platform): string[] | undefined {
+  if (!entrypoint.length) return undefined;
+  const rules = [
+    NODE_TOOL_COPIES,
+    'nft add table ip nmmss && nft add chain ip nmmss forward "{ type filter hook forward priority -150; }"' +
+      ` && nft add rule ip nmmss forward tcp flags syn tcp option maxseg size set ${NODE_MSS}` +
+      ' || echo "segment rule not set: OpenVPN users behind a relay may get no data"',
+  ];
+  if (platform === 'darwin') {
+    rules.unshift(
+      'tc qdisc add dev eth0 clsact && tc filter add dev eth0 ingress protocol ip matchall action csum ip4h tcp udp' +
+        ' || echo "checksum rule not set: AmneziaWG and OpenVPN clients may get no data"',
+    );
+  }
+  return ['/bin/sh', '-c', `${rules.join('; ')}; exec "$0" "$@"`, ...entrypoint];
+}
+
 export async function runNode(opts: RunNodeOptions): Promise<string> {
   const c = await getClient();
   const name = containerName(opts.nodeId);
-
-  // Remove any previous container with the same name (stale from a prior
-  // run). A missing container is the normal case.
-  try {
-    const existing = c.getContainer(name);
-    await withDockerTimeout(() => existing.remove({ force: true }), 30_000, 'remove previous container');
-  } catch (err) {
-    if (!/no such container|404/i.test((err as Error).message)) {
-      log.warn('removing previous container failed', { name, err: (err as Error).message });
+  // The new container is made under this name first: the old one was removed before, so Docker failing or quitting
+  // at the create left the node with no container at all (round 3, D1). Now the old one goes only once the new one
+  // exists. A creation is never started, so the two never hold the same ports.
+  const next = `${name}-next`;
+  const removeIfThere = async (which: string, why: string): Promise<void> => {
+    try {
+      await withDockerTimeout(() => c.getContainer(which).remove({ force: true }), 30_000, why);
+    } catch (err) {
+      if (!/no such container|404/i.test((err as Error).message)) {
+        log.warn(`${why} failed`, { name: which, err: (err as Error).message });
+        throw err;
+      }
     }
-  }
+  };
+  await removeIfThere(next, 'remove an unfinished container');
 
   await fs.mkdir(opts.hostDataDir, { recursive: true });
 
@@ -727,12 +879,16 @@ export async function runNode(opts: RunNodeOptions): Promise<string> {
     }
   }
 
+  const image = await withDockerTimeout(() => c.getImage(opts.imageTag).inspect(), 30_000, 'read the node image');
+  const entrypoint = nodeEntrypoint([image.Config?.Entrypoint ?? []].flat());
+
   const container = await withDockerTimeout(
     () =>
       c.createContainer({
-        name,
+        name: next,
         Image: opts.imageTag,
         Cmd: opts.cmd,
+        ...(entrypoint ? { Entrypoint: entrypoint } : {}),
         Tty: false,
         AttachStdout: true,
         AttachStderr: true,
@@ -742,13 +898,10 @@ export async function runNode(opts: RunNodeOptions): Promise<string> {
           RestartPolicy: { Name: 'unless-stopped' },
           Binds: [`${opts.hostDataDir}:${NODE_HOME}`],
           CapAdd: ['NET_ADMIN', 'NET_RAW'],
-          // dvpnd's SetupEgress writes /proc/sys/net/ipv4/ip_forward itself; /proc/sys is
-          // read-only in a default container. Unmasking system paths makes it writable;
-          // net.* sysctls are per network namespace, so this stays inside the container.
-          // Engine-API form of the CLI's --security-opt systempaths=unconfined.
-          MaskedPaths: [],
-          ReadonlyPaths: [],
-          SecurityOpt: NODE_API_SECURITY_OPT,
+          // dvpnd's SetupEgress writes /proc/sys/net/ipv4/ip_forward itself; /proc/sys is read-only in a
+          // default container. Only /proc/sys/net is made writable (per network namespace, so it stays
+          // inside the container); the rest of /proc/sys stays read-only (NODE_READONLY_PATHS).
+          ...nodeProcConfig(),
           Sysctls: NODE_SYSCTLS,
           LogConfig: { Type: 'json-file', Config: NODE_LOG_OPTS },
           Devices: [{ PathOnHost: '/dev/net/tun', PathInContainer: '/dev/net/tun', CgroupPermissions: 'rwm' }],
@@ -759,7 +912,11 @@ export async function runNode(opts: RunNodeOptions): Promise<string> {
     30_000,
     'createContainer',
   );
-  await withDockerTimeout(() => container.start(), 60_000, 'container.start');
+  await removeIfThere(name, 'remove previous container');
+  await withDockerTimeout(() => container.rename({ name }), 30_000, 'rename the new container');
+  await withDockerTimeout(() => container.start(), 60_000, 'container.start').catch((err: unknown) => {
+    throw plainStartError(err);
+  });
   return container.id;
 }
 
@@ -770,7 +927,7 @@ export interface RunOnceExtra {
   sysctls?: Record<string, string>;
   extraHosts?: string[];
   env?: string[];
-  /** Make /proc/sys writable (daemon writes ip_forward / src_valid_mark itself). */
+  /** Make /proc/sys/net writable, nothing else (daemon writes ip_forward / src_valid_mark itself). */
   unmaskSysPaths?: boolean;
   /** Extra bind mounts `host:container[:ro]`. */
   binds?: string[];
@@ -815,7 +972,7 @@ export async function runOnce(opts: {
           Binds: [`${opts.hostDataDir}:${NODE_HOME}`, ...(extra.binds ?? [])],
           AutoRemove: false, // kept so we can `wait` for the exit code
           CapAdd: extra.capAdd,
-          ...(extra.unmaskSysPaths ? { MaskedPaths: [], ReadonlyPaths: [], SecurityOpt: NODE_API_SECURITY_OPT } : {}),
+          ...(extra.unmaskSysPaths ? nodeProcConfig() : {}),
           Sysctls: extra.sysctls,
           ExtraHosts: extra.extraHosts,
           Devices: extra.tun
@@ -840,6 +997,10 @@ export async function runOnce(opts: {
   } catch (err) {
     // Created but never ran: remove it, or every failed attempt leaves an orphan.
     await container.remove({ force: true }).catch((rmErr: unknown) => log.debug('runOnce cleanup after start failure', { err: (rmErr as Error).message }));
+    // A program the image does not have: an answer like any other (a shell and the SSH path say 127 too).
+    // The version check of an older node image depends on it.
+    const message = (err as Error).message ?? '';
+    if (/executable file not found|exec: .*no such file or directory/i.test(message)) return { exitCode: 127, output: message };
     throw err;
   }
 
@@ -945,10 +1106,22 @@ export async function stopContainer(containerId: string): Promise<void> {
   }
 }
 
+/** Docker names a taken port after a line of container ids, where a short message is cut off: say the port first. */
+export function plainStartError(err: unknown): Error {
+  const raw = (err as Error)?.message ?? String(err);
+  if (!/port is already allocated|address already in use|ports are not available|bind: An attempt was made/i.test(raw)) return err instanceof Error ? err : new Error(raw);
+  const port = /(?:Bind for|bind host port(?: for)?|listen (?:tcp|udp)[46]?|exposing port \S+)\s+\S*?:(\d{2,5})\b/i.exec(raw)?.[1];
+  return port
+    ? new Error(`Port ${port} is already in use by another program. Stop that program, then start the node again.`, { cause: err })
+    : new Error('A port of this node is already in use by another program. Stop that program, then start the node again.', { cause: err });
+}
+
 export async function restartContainer(containerId: string): Promise<void> {
   const c = await getClient();
   const container = c.getContainer(containerId);
-  await container.restart({ t: 5 });
+  await container.restart({ t: 5 }).catch((err: unknown) => {
+    throw plainStartError(err);
+  });
 }
 
 /** Removes the container. Resolves when it is gone; throws on a real failure. */
@@ -971,12 +1144,14 @@ export async function removeContainer(containerId: string): Promise<void> {
   }
 }
 
-export async function isRunning(containerId: string): Promise<boolean> {
+export async function isRunning(containerId: string, requireEvidence = false): Promise<boolean> {
   const c = await getClient();
   try {
     const info = await c.getContainer(containerId).inspect();
+    if (requireEvidence && typeof info.State?.Running !== 'boolean') throw new Error('Docker did not report the container state.');
     return Boolean(info.State.Running);
   } catch (err) {
+    if (requireEvidence && (err as { statusCode?: number }).statusCode !== 404 && !/\bno such container\b/i.test((err as Error).message)) throw err;
     if (!/no such container|404/i.test((err as Error).message)) log.debug('isRunning inspect failed', { err: (err as Error).message });
     return false;
   }
@@ -1036,40 +1211,19 @@ export async function execInside(
 const SENTINEL_CONTAINER_PREFIX = CONTAINER_PREFIX;
 const SENTINEL_IMAGE_REPO = IMAGE_REPO;
 
-export interface DockerOverview {
-  reachable: boolean;
-  version?: string;
-  apiVersion?: string;
-  os?: string;
-  arch?: string;
-  kernel?: string;
-  serverTime?: string;
-  totalMemoryMb?: number;
-  ncpu?: number;
-  rootDir?: string;
-  containers: { total: number; running: number; paused: number; stopped: number };
-  images: { count: number; sizeBytes: number };
-  sentinelContainers: SentinelContainerSummary[];
-  sentinelImages: SentinelImageSummary[];
-  desktop?: DockerDesktopStatus;
-  error?: string;
-  reason?: DockerUnreachableReason;
-}
+const diskScans = new WeakMap<Docker, Promise<ReturnType<typeof diskSpaceSummary>>>();
 
-export interface SentinelContainerSummary {
-  id: string;
-  name: string;
-  state: string;
-  status: string;
-  image: string;
-  createdUnix: number;
-}
-
-export interface SentinelImageSummary {
-  id: string;
-  tag: string;
-  sizeBytes: number;
-  createdUnix: number;
+export async function readDockerDiskSpace() {
+  const engine = await getClient();
+  const active = diskScans.get(engine);
+  if (active) return active;
+  // dockerode accepts abortSignal for df even though its declaration only lists the callback overload.
+  const read = engine.df.bind(engine) as (options: { abortSignal: AbortSignal }) => Promise<Parameters<typeof diskSpaceSummary>[0]>;
+  const controller = new AbortController();
+  const scan = withDockerTimeout(() => read({ abortSignal: controller.signal }), 20_000, 'read Docker disk usage')
+    .then(diskSpaceSummary).finally(() => { controller.abort(); diskScans.delete(engine); });
+  diskScans.set(engine, scan);
+  return scan;
 }
 
 export async function dockerOverview(): Promise<DockerOverview> {
@@ -1080,14 +1234,16 @@ export async function dockerOverview(): Promise<DockerOverview> {
     sentinelContainers: [],
     sentinelImages: [],
   };
+  let c: Docker | undefined;
   try {
-    const c = await getClient();
-    const [version, info, containers, images] = await Promise.all([
-      c.version(),
-      c.info(),
-      c.listContainers({ all: true }),
-      c.listImages({ all: false }),
-    ]);
+    const active = await getClient();
+    c = active;
+    const [version, info, containers, images] = await withDockerTimeout(() => Promise.all([
+      active.version(),
+      active.info(),
+      active.listContainers({ all: true }),
+      active.listImages({ all: false }),
+    ]), 8_000, 'read Docker status');
 
     const sentinelContainers: SentinelContainerSummary[] = containers
       .filter((co) =>
@@ -1100,8 +1256,13 @@ export async function dockerOverview(): Promise<DockerOverview> {
         status: co.Status,
         image: co.Image,
         createdUnix: co.Created,
+        publishedPorts: [...new Set((co.Ports ?? []).filter(port => port.PublicPort)
+          .map(port => port.PublicPort === port.PrivatePort ? `${port.PublicPort}/${port.Type}` :
+            `${port.PublicPort} → ${port.PrivatePort}/${port.Type}`))],
       }));
 
+    const references = new Map<string, number>();
+    for (const container of containers) references.set(container.ImageID, (references.get(container.ImageID) ?? 0) + 1);
     const sentinelImages: SentinelImageSummary[] = images
       .filter((img) =>
         (img.RepoTags ?? []).some((t) => t.startsWith(SENTINEL_IMAGE_REPO)),
@@ -1111,6 +1272,7 @@ export async function dockerOverview(): Promise<DockerOverview> {
         tag: (img.RepoTags ?? []).find((t) => t.startsWith(SENTINEL_IMAGE_REPO)) ?? img.Id,
         sizeBytes: img.Size,
         createdUnix: img.Created,
+        containerCount: references.get(img.Id) ?? 0,
       }));
 
     const totalImagesSize = images.reduce((sum, i) => sum + (i.Size ?? 0), 0);
@@ -1126,6 +1288,9 @@ export async function dockerOverview(): Promise<DockerOverview> {
       totalMemoryMb: info.MemTotal ? Math.round(info.MemTotal / (1024 * 1024)) : undefined,
       ncpu: info.NCPU,
       rootDir: info.DockerRootDir,
+      storageDriver: info.Driver,
+      loggingDriver: info.LoggingDriver,
+      defaultRuntime: info.DefaultRuntime,
       containers: {
         total: containers.length,
         running: info.ContainersRunning ?? 0,
@@ -1138,28 +1303,31 @@ export async function dockerOverview(): Promise<DockerOverview> {
       desktop: await detectDockerDesktop().catch(() => undefined),
     };
   } catch (err) {
-    const e = err as Error & { reason?: DockerUnreachableReason; desktop?: DockerDesktopStatus };
+    const e = err as Error & { reason?: DockerUnreachableReason; desktop?: DockerDesktopStatus; cause?: Error };
+    if (c && client === c) resetDockerClient();
     return {
       ...empty,
-      error: e.message,
+      error: e.cause?.message ?? e.message,
       reason: e.reason,
       desktop: e.desktop ?? (await detectDockerDesktop().catch(() => undefined)),
     };
   }
 }
 
-export async function stopAllSentinelContainers(): Promise<{ stopped: number; failed: number }> {
+/** Stop containers explicitly owned by the caller. */
+export async function stopAllSentinelContainers(allowed: ReadonlySet<string>): Promise<{ stopped: number; failed: number }> {
   let stopped = 0;
   let failed = 0;
   try {
     const c = await getClient();
-    const containers = await c.listContainers({ all: false });
+    const containers = await withDockerTimeout(() => c.listContainers({ all: false }), 8_000, 'list running containers');
     const targets = containers.filter((co) =>
-      (co.Names ?? []).some((n) => n.replace(/^\//, '').startsWith(SENTINEL_CONTAINER_PREFIX)),
+      (co.Names ?? []).map((n) => n.replace(/^\//, '')).some((n) => n.startsWith(SENTINEL_CONTAINER_PREFIX) && allowed.has(n)),
     );
     for (const co of targets) {
       try {
-        await c.getContainer(co.Id).stop({ t: 5 });
+        // Docker waits 5 s for the node to end, then kills it: 30 s covers a slow engine, not a hung one.
+        await withDockerTimeout(() => c.getContainer(co.Id).stop({ t: 5 }), 30_000, 'stop container');
         stopped += 1;
       } catch (err) {
         log.warn('stopAllSentinelContainers: stop failed', {
@@ -1176,10 +1344,10 @@ export async function stopAllSentinelContainers(): Promise<{ stopped: number; fa
   return { stopped, failed };
 }
 
-/** Prune dangling images. Does NOT touch tagged sentinel-dvpnx images. */
+/** Prune dangling (untagged) images of the whole engine. Tagged images, the node images among them, stay. */
 export async function pruneDangling(): Promise<{ removed: number; reclaimedBytes: number }> {
   const c = await getClient();
-  const res = (await c.pruneImages({ filters: { dangling: { true: true } } })) as {
+  const res = (await withDockerTimeout(() => c.pruneImages({ filters: { dangling: { true: true } } }), 120_000, 'remove unused images')) as {
     ImagesDeleted?: unknown[] | null;
     SpaceReclaimed?: number;
   };
@@ -1189,25 +1357,47 @@ export async function pruneDangling(): Promise<{ removed: number; reclaimedBytes
   };
 }
 
+/** Docker Desktop's own sockets: another engine (Colima, Podman, Rancher) must not count as Docker Desktop. */
+function desktopSockets(): string[] {
+  return process.platform === 'win32'
+    ? ['//./pipe/dockerDesktopLinuxEngine', '//./pipe/dockerDesktopWindowsEngine']
+    : [`${os.homedir()}/.docker/run/docker.sock`, `${os.homedir()}/.docker/desktop/docker.sock`];
+}
+
+/** Gone = nobody listens any more. An error or a silent answer means that something still does. */
+async function desktopEngineGone(): Promise<boolean> {
+  for (const socketPath of desktopSockets()) {
+    try {
+      await withDockerTimeout(() => new Docker({ socketPath }).ping(), 5_000, 'ping');
+      return false;
+    } catch (err) {
+      if (!['ENOENT', 'ECONNREFUSED'].includes((err as NodeJS.ErrnoException).code ?? '')) return false;
+    }
+  }
+  return true;
+}
+
+/** Exit code of a program, or null when it could not run or took too long. */
+function exitCodeOf(cmd: string, args: string[], timeoutMs: number): Promise<number | null> {
+  return new Promise((resolve) => {
+    const child = spawn(cmd, args, { stdio: 'ignore', shell: false, windowsHide: true, timeout: timeoutMs });
+    child.once('exit', (code) => resolve(code));
+    child.once('error', (err) => {
+      log.debug('could not run', { cmd, err: err.message });
+      resolve(null);
+    });
+  });
+}
+
 /**
- * Quit Docker Desktop on Windows / macOS.
+ * Quit Docker Desktop on Windows / macOS, and answer `quit: true` only when its engine is gone.
  *
- * macOS: AppleScript `quit app "Docker"` — Docker Desktop handles its own
- * graceful teardown of the linuxkit VM and the docker.sock.
- *
- * Windows: graceful close of the UI window via taskkill (NO `/F` flag) so
- * Docker Desktop's own shutdown handler runs. That handler:
- *   1. Tells `com.docker.backend` to flush state to the WSL2 vhdx.
- *   2. Stops the `com.docker.service` Windows service via the SCM.
- *   3. Issues `wsl --shutdown` on the docker-desktop / docker-desktop-data
- *      distros so the next start-up gets a clean VM.
- * Force-killing those processes (which an earlier version of this code
- * did) skips all three steps and routinely leaves the engine wedged on
- * "Starting the Docker Engine…" until the user runs `wsl --shutdown`
- * manually or reboots.
- *
- * Linux: returns `{ quit: false }` because Docker Engine is a system
- * service and we don't have permission to manage it from a desktop app.
+ * macOS: AppleScript `quit app "Docker"`.
+ * Windows: Docker's own `docker desktop stop`. Closing the window (taskkill without /F) only
+ * hides it in the tray and the engine keeps running (seen on Docker Desktop 4.102.0); it is
+ * kept for versions without that command. Never /F here: that skips Docker's own shutdown
+ * and can leave the engine stuck on its next start.
+ * Linux: Docker Engine is a system service, not ours to manage.
  */
 export async function quitDockerDesktop(): Promise<{
   quit: boolean;
@@ -1216,34 +1406,27 @@ export async function quitDockerDesktop(): Promise<{
   if (process.platform === 'linux') {
     return { quit: false, error: 'Docker Engine is a system service on Linux. Use systemctl from a terminal.' };
   }
+  const desktop = await detectDockerDesktop();
+  if (!desktop.installed) return { quit: false, error: 'Docker Desktop is not installed' };
   try {
+    let code: number | null;
     if (process.platform === 'darwin') {
-      const child = spawn('osascript', ['-e', 'quit app "Docker"'], {
-        detached: false,
-        stdio: 'ignore',
-        shell: false,
-      });
-      await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      code = await exitCodeOf('osascript', ['-e', 'quit app "Docker"'], 60_000);
     } else {
-      // Graceful close — no `/F`. taskkill without /F sends WM_CLOSE to the
-      // top-level window, which Docker Desktop catches and turns into the
-      // same shutdown path as clicking "Quit Docker Desktop" in the tray.
-      // That path stops `com.docker.backend` and `com.docker.service`
-      // through the SCM in the right order, and runs `wsl --shutdown`
-      // on the docker-desktop distros. Skipping it (with /F) corrupts
-      // the WSL2 state and leaves the engine wedged on next start.
-      await new Promise<void>((resolve) => {
-        const child = spawn('taskkill', ['/IM', 'Docker Desktop.exe'], {
-          detached: false,
-          stdio: 'ignore',
-          shell: false,
-        });
-        child.once('exit', () => resolve());
-        child.once('error', () => resolve());
-      });
+      const cli = path.join(path.dirname(desktop.launchPath ?? ''), 'resources', 'bin', 'docker.exe');
+      code = await exitCodeOf(cli, ['desktop', 'stop'], 90_000);
+      if (code !== 0) {
+        log.warn('docker desktop stop failed, closing its window instead', { code });
+        code = await exitCodeOf('taskkill', ['/IM', 'Docker Desktop.exe'], 15_000);
+      }
     }
     resetDockerClient();
-    log.info('docker desktop quit requested');
+    log.info('docker desktop quit requested', { code });
+    const deadline = Date.now() + 45_000;
+    while (!(await desktopEngineGone())) {
+      if (Date.now() > deadline) return { quit: false, error: 'Docker Desktop is still running. Quit it from its own menu, or use force quit.' };
+      await new Promise((r) => setTimeout(r, 1_000));
+    }
     return { quit: true };
   } catch (err) {
     return { quit: false, error: (err as Error).message };
@@ -1265,9 +1448,7 @@ export async function quitDockerDesktop(): Promise<{
  *      This is the step the graceful path was supposed to run via
  *      Docker Desktop's shutdown handler; if that handler hung, we
  *      run it ourselves.
- *   3. Stop the `com.docker.service` Windows service via SCM
- *      (`sc stop`). If still running, escalate to taskkill /F.
- *   4. Reset the cached dockerode client.
+ *   3. Reset the cached dockerode client.
  *
  * Returns a stepwise log so the UI can show the user exactly what
  * recovered and what didn't.
@@ -1286,6 +1467,7 @@ export async function forceQuitDockerDesktop(): Promise<{
       error: 'Force-quit is Windows/macOS only. On Linux use `sudo systemctl restart docker`.',
     };
   }
+  if (!(await detectDockerDesktop()).installed) return { quit: false, steps, error: 'Docker Desktop is not installed' };
 
   const runProcess = (
     cmd: string,
@@ -1340,15 +1522,28 @@ export async function forceQuitDockerDesktop(): Promise<{
   // Windows path.
   // 1. Force-kill UI + backend by image name. Exact names only — never
   //    touch `node.exe` (Claude Code / Electron run on it).
+  //    Judged by what still runs afterwards: taskkill also fails when a child ended by itself,
+  //    and its text is in the language of Windows.
+  const stillRuns = (image: string): Promise<boolean> =>
+    new Promise((resolve, reject) => {
+      execFile('tasklist', ['/FI', `IMAGENAME eq ${image}`, '/FO', 'CSV', '/NH'], { timeout: 15_000, windowsHide: true }, (err, stdout) => {
+        if (err) reject(err);
+        else resolve(stdout.toLowerCase().includes(`"${image.toLowerCase()}"`));
+      });
+    });
   for (const image of ['Docker Desktop.exe', 'com.docker.backend.exe']) {
     const r = await runProcess('taskkill', ['/F', '/T', '/IM', image]);
-    // taskkill returns 128 / 1 when the image isn't running — that's fine.
-    const ok = r.code === 0 || /not found|not running/i.test(r.stderr);
-    steps.push({
-      name: `Force-kill ${image}`,
-      ok,
-      detail: ok ? undefined : r.stderr.trim() || `exit ${r.code}`,
-    });
+    let gone = false;
+    let detail = r.stderr.trim() || `exit ${r.code}`;
+    try {
+      for (let i = 0; i < 10 && !gone; i++) {
+        gone = !(await stillRuns(image));
+        if (!gone) await new Promise((done) => setTimeout(done, 500));
+      }
+    } catch (err) {
+      detail = (err as Error).message;
+    }
+    steps.push({ name: `Force-kill ${image}`, ok: gone, detail: gone ? undefined : detail });
   }
 
   // 2. Shut down WSL distros. This is the step that actually unwedges
@@ -1363,29 +1558,8 @@ export async function forceQuitDockerDesktop(): Promise<{
     detail: wsl.code === 0 ? undefined : wsl.stderr.trim() || `exit ${wsl.code}`,
   });
 
-  // 3. Stop com.docker.service via the Service Control Manager. `sc
-  //    stop` is graceful from the SCM's perspective but doesn't depend
-  //    on the Docker Desktop UI being responsive. If it's already
-  //    stopped (1062) or doesn't exist (1060), that's a pass.
-  const sc = await runProcess('sc.exe', ['stop', 'com.docker.service'], 15_000);
-  const scOk = sc.code === 0 || sc.code === 1062 || sc.code === 1060;
-  steps.push({
-    name: 'sc stop com.docker.service',
-    ok: scOk,
-    detail: scOk ? undefined : sc.stderr.trim() || `exit ${sc.code}`,
-  });
-
-  // 4. If the service refused to stop via SCM, escalate to taskkill.
-  //    This should be rare — only happens if Docker's service host is
-  //    truly hung, not just "engine not started yet".
-  if (!scOk) {
-    const r = await runProcess('taskkill', ['/F', '/IM', 'com.docker.service']);
-    steps.push({
-      name: 'Force-kill com.docker.service',
-      ok: r.code === 0 || /not found|not running/i.test(r.stderr),
-      detail: r.code === 0 ? undefined : r.stderr.trim() || `exit ${r.code}`,
-    });
-  }
+  // com.docker.service stays as it is: Docker Desktop does not start it again by itself but waits
+  // in a window ("Privileged helper service is not running"), and starting it needs an administrator.
 
   resetDockerClient();
   log.info('docker desktop force-quit completed', { steps });
@@ -1399,15 +1573,18 @@ export async function forceQuitDockerDesktop(): Promise<{
  * the dvpnx logger emits (colours, bold) so the renderer's <pre> doesn't
  * print raw `[90m`/`[0m` literals.
  */
-function stripDockerFrames(buf: Buffer): string {
+export function stripDockerFrames(buf: Buffer): string {
   let out = '';
   let p = 0;
   while (p < buf.length) {
     // frame = [stream(1), _, _, _, sizeBE(4), payload]
-    const size = buf.readUInt32BE(p + 4);
-    if (Number.isNaN(size) || p + 8 + size > buf.length || size < 0 || size > 10 * 1024 * 1024) {
-      // Not a framed payload — return raw.
-      return stripAnsi(buf.toString('utf8'));
+    // Output comes in pieces cut anywhere: reading a size past the end threw inside a stream event, which ends the app.
+    const size = p + 8 <= buf.length ? buf.readUInt32BE(p + 4) : Infinity;
+    if (p + 8 + size > buf.length || size > 10 * 1024 * 1024) {
+      // Not a framed payload — return raw. After whole frames it is the start of the next one: its text so far.
+      if (p === 0) return stripAnsi(buf.toString('utf8'));
+      out += buf.subarray(p + 8).toString('utf8');
+      break;
     }
     out += buf.slice(p + 8, p + 8 + size).toString('utf8');
     p += 8 + size;

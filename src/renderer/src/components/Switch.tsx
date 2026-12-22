@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+
 /** Accessible on/off switch (role="switch"). Styles: `.switch` in styles/index.css. */
 export function Switch({
   checked,
@@ -20,13 +22,14 @@ export function Switch({
       aria-checked={checked}
       disabled={disabled}
       title={title}
+      aria-label={label ? undefined : title}
       onClick={() => onChange(!checked)}
       className={`switch${checked ? ' switch-on' : ''}`}
     >
       <span className="switch-track" aria-hidden="true">
         <span className="switch-thumb" />
       </span>
-      <span className="switch-label">{label}</span>
+      {label && <span className="switch-label">{t(label)}</span>}
     </button>
   );
 }

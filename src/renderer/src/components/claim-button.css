@@ -1,0 +1,29 @@
+.btn.claim-button {
+  gap: 8px;
+  min-block-size: 34px;
+  padding-block: 4px;
+  padding-inline: 8px;
+  font-weight: 500;
+}
+.claim-button:enabled {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 17%, var(--bg-card-solid));
+  border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
+}
+.claim-button:enabled:hover {
+  background: color-mix(in srgb, var(--accent) 24%, var(--bg-card-solid));
+  border-color: var(--accent);
+}
+.claim-button > svg { flex: none; color: var(--accent-bright); }
+.claim-button-amount {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 22px;
+  padding-inline: 7px;
+  border-radius: 5px;
+  background: var(--accent-dim);
+  color: var(--accent-bright);
+  font-variant-numeric: tabular-nums;
+}
+.claim-button-more { visibility: hidden; }
+.claim-button-more[data-shown] { visibility: visible; }

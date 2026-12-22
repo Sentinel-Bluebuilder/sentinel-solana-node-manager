@@ -12,12 +12,15 @@ import { readFile } from 'node:fs/promises';
 export interface ParsedArgs {
   positional: string[];
   flags: Record<string, string | boolean>;
+  walletAddress?: string | null;
 }
 
 export interface CliArgSpec {
   name: string;
   kind: 'positional' | 'flag' | 'bool';
   required?: boolean;
+  /** A positional that may be given more than once. */
+  many?: boolean;
   describe: string;
 }
 
@@ -101,10 +104,22 @@ export function checkArgs(cmdName: string, usage: string, args: readonly CliArgS
       `Unknown flag${unknown.length > 1 ? 's' : ''} ${unknown.map((f) => `--${f}`).join(', ')} for ${cmdName}. Allowed: ${allowed}. Usage: ${usage}`,
     );
   }
-  const maxPositional = args.filter((a) => a.kind === 'positional').length;
+  const maxPositional = args.some((a) => a.many) ? Infinity : args.filter((a) => a.kind === 'positional').length;
   if (parsed.positional.length > maxPositional) {
     const extra = parsed.positional.length - maxPositional;
     throw new Error(`Too many arguments for ${cmdName} (${extra} unexpected; did a multi-word value need quotes?). Usage: ${usage}`);
+  }
+  // What is wrong on any profile is named before the dispatcher looks up the wallet or the node: a missing or empty
+  // option used to come back as "Node not found" or "No wallet yet" (cli-os.yml, 12-21). Positionals stay with the
+  // command, as some take one as an option too (requirePositionalOrFlag).
+  for (const a of args) {
+    const v = parsed.flags[a.name];
+    if (a.kind === 'flag') {
+      if (v === true) throw new Error(`--${a.name} requires a value. Usage: ${usage}`);
+      if (a.required && (v === undefined || (typeof v === 'string' && v.trim() === ''))) throw new Error(`Missing required --${a.name}. Usage: ${usage}`);
+    } else if (a.kind === 'bool' && typeof v === 'string' && !/^(true|1|yes|false|0|no)$/i.test(v)) {
+      throw new Error(`--${a.name} takes no value (or true/false). Usage: ${usage}`);
+    }
   }
 }
 
@@ -131,6 +146,33 @@ export const numberFlag = (p: ParsedArgs, name: string, required = false): numbe
   const n = Number(v);
   if (!Number.isFinite(n)) throw new Error(`--${name} must be a number`);
   return n;
+};
+
+/**
+ * An amount of coins. More decimals than the token has cannot be sent, so it is refused instead of being
+ * rounded: 0.1234567 went out as 0.123457 without a word. (The window's forms refuse it as well.)
+ */
+export const amountFlag = (p: ParsedArgs, name: string, decimals: 6 | 9, required = false): number | undefined => {
+  const n = numberFlag(p, name, required);
+  if (n !== undefined && Number(n.toFixed(decimals)) !== n) {
+    throw new Error(`--${name} has more than ${decimals} decimals. The smallest step is ${(10 ** -decimals).toFixed(decimals)}.`);
+  }
+  return n;
+};
+
+/** Server options without the server: never fall back to this computer, the user meant another machine. */
+export const refuseOrphanSsh = (p: ParsedArgs): void => {
+  const orphan = ['ssh-user', 'ssh-port', 'ssh-key-file', 'ssh-password'].filter((f) => p.flags[f] !== undefined);
+  if (orphan.length) throw new Error(`${orphan.map((f) => `--${f}`).join(', ')} ${orphan.length > 1 ? 'need' : 'needs'} --ssh-host.`);
+};
+
+/** A flag holding JSON. */
+export const jsonFlag = (name: string, text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new Error(`--${name} is not valid JSON. Check the quotes around it.`, { cause: err });
+  }
 };
 
 /** `--name` or `--name true|1|yes` → true; absent or `--name false|0|no` → false. */

@@ -98,7 +98,7 @@ describe('settings validation', () => {
 
     // NM4: blank = the default folder, which must exist like any other (here it does not).
     process.env['SENTINEL_TEST_HOME'] = path.join(tmp, 'home');
-    await expect(updateSettings({ upstreamDir: '' })).rejects.toThrow(/means the default folder.*not a node source folder/);
+    await expect(updateSettings({ upstreamDir: '' })).rejects.toThrow(/The default folder is not a node source folder/);
     expect((await updateSettings({ upstreamDir: src })).upstreamDir).toBe(src);
 
     const fallback = path.join(tmp, 'home', 'Desktop', 'sentinel-solana', 'upstream');
@@ -117,7 +117,7 @@ describe('settings validation', () => {
     const { updateSettings } = await import('../../src/main/services/settings');
     const plain = path.join(tmp, 'plain-file');
     await fs.writeFile(plain, 'x');
-    await expect(updateSettings({ dockerSocket: plain })).rejects.toThrow(process.platform === 'win32' ? /named pipe/ : /not a socket/);
+    await expect(updateSettings({ dockerSocket: plain })).rejects.toThrow(process.platform === 'win32' ? /named pipe/ : /There is no Docker socket at/);
     expect((await updateSettings({ dockerSocket: '' })).dockerSocket).toBe('');
   });
 

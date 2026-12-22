@@ -1,0 +1,211 @@
+{
+  "about": "Published test values, public test phrases only. kobe: github.com/qntx/kobe vectors/solana.json (Apache-2.0). metamask: github.com/MetaMask/snap-solana-wallet solana-keyring-accounts.ts (Apache-2.0). solanaKeygen: made with solana-keygen 4.0.0, prompt://?key=7368/N.",
+  "solanaKeygen": {
+    "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    "addresses": {
+      "0": "6sJe3VTcuXH9jA7aVpUKEqeTvSqiDZ3dapnRakUANGGS",
+      "1": "DVWjahwQkgiXA6ULxvTSdjkCDXHqxAxRKmKB2VXXUree",
+      "2": "5vSPgyk8cezJbf12NWCvARDXaFvx3K1rP5JdBAxzkoGZ",
+      "19": "EiW8nS3ZH99UDZBqGGUtoxGVBDWL2Z3GrdX5PLaMgcWD",
+      "1000": "EmVhw2L21EbhY4JP8LTtej3xtdDwoGk78VLBEL28nThg"
+    }
+  },
+  "cases": [
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "",
+      "path": "m/44'/501'/0'/0'",
+      "address": "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "",
+      "path": "m/44'/501'/1'/0'",
+      "address": "Hh8QwFUA6MtVu1qAoq12ucvFHNwCcVTV7hpWjeY1Hztb"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "",
+      "path": "m/44'/501'/2'/0'",
+      "address": "7WktogJEd2wQ9eH2oWusmcoFTgeYi6rS632UviTBJ2jm"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "",
+      "path": "m/44'/501'/0'",
+      "address": "GjJyeC1r2RgkuoCWMyPYkCWSGSGLcz266EaAkLA27AhL"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "",
+      "path": "m/44'/501'/1'",
+      "address": "ANf3TEKFL6jPWjzkndo4CbnNdUNkBk4KHPggJs2nu8Xi"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "",
+      "path": "m/44'/501'/2'",
+      "address": "Ag74i82rUZBTgMGLacCA1ZLnotvAca8CLscXcrG6Nwem"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "",
+      "path": "m/44'/501'/0'/0'",
+      "address": "3Cy3YNTFywCmxoxt8n7UH6hg6dLo5uACowX3CFceaSnx"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "",
+      "path": "m/44'/501'/1'/0'",
+      "address": "5frqxtii9LeGq2bz3dSNokvZcEooF483MzeU24JrhcTA"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "",
+      "path": "m/44'/501'/2'/0'",
+      "address": "3SuKj3MZU9dMZ9oR1R7afttihZFkWpfUmduuv9rmfMa1"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "",
+      "path": "m/44'/501'/0'",
+      "address": "4BZp4ci5rhNYqbayj1uppeTas1osK2Q4b74x7UENC5Hd"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "",
+      "path": "m/44'/501'/1'",
+      "address": "7bDLWB6YMdFHVRonYoTzikCFSoC5Ls4SKxbnydpLTPCM"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "",
+      "path": "m/44'/501'/2'",
+      "address": "DnYCgSrcmfV4eEUurVEmZLxpLECSE7r5Ty7ToLA2MtTR"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "TREZOR",
+      "path": "m/44'/501'/0'/0'",
+      "address": "7zSmbu6gKkb6HB7UDPtHYjwCWuBHU1D4TpNZFm4sndQe"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "TREZOR",
+      "path": "m/44'/501'/1'/0'",
+      "address": "8CW93AFYFKj2rKZRq3YjLesb4XbgtAiq8k2FgfruVZL5"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "TREZOR",
+      "path": "m/44'/501'/2'/0'",
+      "address": "3Xn4TRPPnqg4mRiMwnU55v4uwFUKzBMfgs6GWJ2eD4SK"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "TREZOR",
+      "path": "m/44'/501'/0'",
+      "address": "9md2ZNCYw622wTzgHn71kh9T6mFSoB4USnA4QdvY8oM4"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "TREZOR",
+      "path": "m/44'/501'/1'",
+      "address": "H6PLX3nyfZA2VM5nd1j11djKTNyLgDhG2uuw6xBpwWBR"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "TREZOR",
+      "path": "m/44'/501'/2'",
+      "address": "77XxboGTJrFAADS2G4WymZQ7VWd1NWC7UR9d4EK8CCo9"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "",
+      "path": "m/44'/501'",
+      "address": "D2PPQSYFe83nDzk96FqGumVU8JA7J8vj2Rhjc2oXzEi5"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+      "passphrase": "",
+      "path": "m/44'/501'",
+      "address": "BkWizA4ezeYB3jbixzPnzj6r2QuGekZXXFQHstDJE8wK"
+    },
+    {
+      "source": "kobe",
+      "mnemonic": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+      "passphrase": "TREZOR",
+      "path": "m/44'/501'",
+      "address": "BwwLFb2UdANxF9FUtE56vVEnyScBYrbijgyJBrBRjMkW"
+    },
+    {
+      "source": "metamask",
+      "mnemonic": "sugar interest animal afford dog imitate relief lizard width strategy embark midnight",
+      "passphrase": "",
+      "path": "m/44'/501'/0'/0'",
+      "address": "BLw3RweJmfbTapJRgnPRvd962YDjFYAnVGd1p5hmZ5tP"
+    },
+    {
+      "source": "metamask",
+      "mnemonic": "sugar interest animal afford dog imitate relief lizard width strategy embark midnight",
+      "passphrase": "",
+      "path": "m/44'/501'/1'/0'",
+      "address": "FvS1p2dQnhWNrHyuVpJRU5mkYRkSTrubXHs4XrAn3PGo"
+    },
+    {
+      "source": "metamask",
+      "mnemonic": "sugar interest animal afford dog imitate relief lizard width strategy embark midnight",
+      "passphrase": "",
+      "path": "m/44'/501'/2'/0'",
+      "address": "27h6cm6S9ag5y4ASi1a1vbTSKEsQMjEdfvZ6atPjmbuD"
+    },
+    {
+      "source": "metamask",
+      "mnemonic": "sugar interest animal afford dog imitate relief lizard width strategy embark midnight",
+      "passphrase": "",
+      "path": "m/44'/501'/3'/0'",
+      "address": "3SYHDFbhoxuTCYCGRw7KSL8GbwUoByjtvyy7pUZeAhh8"
+    },
+    {
+      "source": "metamask",
+      "mnemonic": "sugar interest animal afford dog imitate relief lizard width strategy embark midnight",
+      "passphrase": "",
+      "path": "m/44'/501'/4'/0'",
+      "address": "FDUGdV6bjhvw5gbirXCvqbTSWK9999kcrZcrHoCQzXJK"
+    },
+    {
+      "source": "metamask",
+      "mnemonic": "sugar interest animal afford dog imitate relief lizard width strategy embark midnight",
+      "passphrase": "",
+      "path": "m/44'/501'/5'/0'",
+      "address": "GN1DST49kafBmRDnKKwUbR6nJWoqzSJBPoHwcTXzgmkH"
+    },
+    {
+      "source": "metamask",
+      "mnemonic": "flight baby section trick minute clog jar swear oblige expect start unlock",
+      "passphrase": "",
+      "path": "m/44'/501'/0'/0'",
+      "address": "8fi28SQKWhzCaH5c2RrHLbpgQJctNG6NFrfZyCj51rJX"
+    }
+  ]
+}

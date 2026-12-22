@@ -22,6 +22,9 @@ export type CliGroup =
   | 'settings'
   | 'wallet'
   | 'events'
+  | 'earnings'
+  | 'usage'
+  | 'verify'
   | 'updater'
   | 'ssh'
   | 'deploy'
@@ -42,6 +45,9 @@ export const GROUP_LABEL: Record<CliGroup, string> = {
   settings: 'Settings',
   wallet: 'Wallet',
   events: 'Events',
+  earnings: 'Earnings',
+  usage: 'Usage',
+  verify: 'GitHub Verify',
   updater: 'Updater',
   ssh: 'SSH',
   deploy: 'Deploy',

@@ -2,12 +2,10 @@ import { useEffect, useState } from 'react';
 import { MIcon } from './MIcon';
 import { InfoTip } from './InfoTip';
 import { useApp } from '../store/app';
+import { msg, t } from '../i18n';
 
 const HELP =
-  'Withdrawing a bond, removing a node and getting test escrow back are signed by a small helper that normally runs ' +
-  'in Docker on this computer. If this computer has no Docker (or it is stopped), any Linux server you can SSH into ' +
-  'can run it instead. The app copies the node key there only for the one command and deletes it right after. ' +
-  'The connection is kept in memory only, until the app closes.';
+  msg('Withdrawing a bond, removing a node and getting test escrow back are signed by a small helper that normally runs in Docker on this computer. If this computer has no Docker (or it is stopped), any Linux server you can SSH into can run it instead. The app copies the node key there only for the one command and deletes it right after. The connection is kept in memory only, until the app closes.');
 
 /** Settings → Chain-call server (fix A, 0.3.1). */
 export function ChainHostCard() {
@@ -23,7 +21,7 @@ export function ChainHostCard() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    void window.api.nodes.chainHost().then(setLabel);
+    void window.api.nodes.chainHost().then(setLabel, (e: unknown) => setError((e instanceof Error ? e.message : String(e))));
   }, []);
 
   const connect = async () => {
@@ -37,11 +35,11 @@ export function ChainHostCard() {
         privateKey: mode === 'key' ? key : undefined,
         password: mode === 'password' ? password : undefined,
       });
-      if (!r.ok) throw new Error(r.error ?? 'The server could not be used.');
+      if (!r.ok) throw new Error(r.error ?? t('The server could not be used.'));
       setLabel(r.label);
       setKey('');
       setPassword('');
-      pushToast({ title: 'Chain-call server connected', body: `${r.label}. Waiting removals continue now.`, tone: 'success' });
+      pushToast({ title: t('Chain-call server connected'), body: t('{label}. Waiting removals continue now.', { label: t(r.label) }), tone: 'success' });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -50,62 +48,88 @@ export function ChainHostCard() {
   };
 
   const forget = async () => {
-    const r = await window.api.nodes.setChainHost(null);
-    setLabel(r.label);
+    try {
+      const r = await window.api.nodes.setChainHost(null);
+      setLabel(r.label);
+    } catch (e) {
+      setError((e instanceof Error ? e.message : String(e)));
+    }
   };
 
   const ready = host.trim().length > 0 && (mode === 'key' ? key.trim().length > 0 : password.length > 0);
 
   return (
-    <div className="card" id="chain-call-server">
-      <div className="card-header">
-        <div className="card-title flex items-center gap-2">
-          Chain-call server <InfoTip text={HELP} label="What is the chain-call server?" />
+    <section className="card sy-card" id="chain-call-server">
+      <div className="card-header sy-head">
+        <div className="sy-head-main">
+          <MIcon name="terminal" size={16} />
+          <h2 className="card-title">{t('Chain-call server')}</h2>
+          <InfoTip text={t(HELP)} label={t('What is the chain-call server?')} align="left" />
         </div>
-        {label ? <span className="chip chip-ok">Connected</span> : <span className="chip chip-muted">Not set</span>}
+        <span className={`sy-tag sy-tone-${label ? 'green' : 'off'}`}>{label ? t('Connected') : t('Not set')}</span>
       </div>
-      <div className="card-body flex flex-col gap-2 text-xs">
-        <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-          Only needed when this computer has no Docker. Any Linux server with SSH works, for example one of your nodes.
-        </p>
-        {label ? (
-          <div className="flex items-center justify-between gap-2">
-            <span className="mono-inline">{label}</span>
-            <button className="btn btn-secondary btn-sm" onClick={() => void forget()}>
-              Forget
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="grid grid-cols-12 gap-2">
-              <input className="field-input mono-inline col-span-12" placeholder="Server address" value={host} onChange={(e) => setHost(e.target.value)} aria-label="Server address" />
-              <input className="field-input mono-inline col-span-4" placeholder="22" value={port} onChange={(e) => setPort(e.target.value)} aria-label="SSH port" />
-              <input className="field-input mono-inline col-span-8" placeholder="root" value={user} onChange={(e) => setUser(e.target.value)} aria-label="SSH user" />
+      {label ? (
+        <div className="card-body settings-chain-connection">
+          <span className="sy-caption">{t('Server address')}</span>
+          <bdi className="sy-mono">{label}</bdi>
+        </div>
+      ) : (
+        <form id="chain-host-form" className="card-body settings-server-form" onSubmit={(event) => {
+          event.preventDefault();
+          if (ready && !busy) void connect();
+        }}>
+          <div className="settings-host-fields">
+            <label>{t('Server address')}
+              <input className="field-input mono-inline" placeholder={t('Host or IP address')} value={host} onChange={(e) => setHost(e.target.value)} />
+            </label>
+            <div className="settings-host-login">
+              <label>{t('SSH user')}
+                <input className="field-input mono-inline" placeholder="root" value={user} onChange={(e) => setUser(e.target.value)} />
+              </label>
+              <label>{t('SSH port')}
+                <input className="field-input mono-inline" type="number" min={1} max={65535} placeholder="22" value={port} onChange={(e) => setPort(e.target.value)} />
+              </label>
             </div>
-            <div className="flex gap-2">
-              <button className={`btn btn-sm flex-1 ${mode === 'key' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setMode('key')}>
-                <MIcon name="key" size={12} /> Key
-              </button>
-              <button className={`btn btn-sm flex-1 ${mode === 'password' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setMode('password')}>
-                <MIcon name="password" size={12} /> Password
-              </button>
+          </div>
+          <div className="settings-auth-fields">
+            <div className="settings-auth">
+              <span>{t('Authentication')}</span>
+              <div className="sy-seg" role="group" aria-label={t('How to sign in')}>
+                <button type="button" className={mode === 'key' ? 'is-on' : ''} aria-pressed={mode === 'key'} onClick={() => setMode('key')}>
+                  <MIcon name="key" size={14} />{' '}{t('Key')}
+                </button>
+                <button type="button" className={mode === 'password' ? 'is-on' : ''} aria-pressed={mode === 'password'} onClick={() => setMode('password')}>
+                  <MIcon name="password" size={14} />{' '}{t('Password')}
+                </button>
+              </div>
             </div>
             {mode === 'key' ? (
-              <textarea className="field-input mono-inline" rows={3} placeholder="Paste the private key" value={key} onChange={(e) => setKey(e.target.value)} aria-label="SSH private key" />
+              <label>{t('SSH private key')}
+                <textarea className="field-input mono-inline" dir="ltr" spellCheck={false} rows={2} placeholder={t('Paste the private key')} value={key} onChange={(e) => setKey(e.target.value)} />
+              </label>
             ) : (
-              <input className="field-input" type="password" placeholder="SSH password" value={password} onChange={(e) => setPassword(e.target.value)} aria-label="SSH password" />
+              <label>{t('SSH password')}
+                <input className="field-input" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+              </label>
             )}
-            <button className="btn btn-primary btn-sm" disabled={!ready || busy} onClick={() => void connect()}>
-              {busy ? 'Checking the server…' : 'Connect'}
-            </button>
-          </>
-        )}
+          </div>
+        </form>
+      )}
+      <footer className="settings-chain-footer">
         {error && (
-          <div role="alert" style={{ color: 'var(--red)' }}>
-            {error}
+          <div role="alert" className="sy-caption sy-err">
+            {t(error)}
           </div>
         )}
-      </div>
-    </div>
+        <p className="sy-caption">{t('Use a Linux server over SSH for chain operations when local Docker is unavailable.')}</p>
+        {label ? (
+          <button className="btn btn-secondary btn-sm" onClick={() => void forget()}>{t('Forget')}</button>
+        ) : (
+          <button type="submit" form="chain-host-form" className="btn btn-primary btn-sm" disabled={!ready || busy}>
+            {busy ? t('Checking the server') : t('Connect')}
+          </button>
+        )}
+      </footer>
+    </section>
   );
 }

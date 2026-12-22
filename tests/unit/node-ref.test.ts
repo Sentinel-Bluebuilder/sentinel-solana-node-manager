@@ -42,7 +42,8 @@ describe('resolveNodeRef', () => {
     expect(resolveNodeRef(FOREIGN, [])).toEqual({ kind: 'address', address: FOREIGN });
   });
   it('negative control: an unknown UUID and garbage are still refused', () => {
-    expect(() => resolveNodeRef('00000000-0000-4000-8000-000000000000', nodes)).toThrow(/not found/);
+    // The same words as every node command (cli-os.yml 12-21: nodes.chain and nodes.leases said "Node <id> not found.").
+    expect(() => resolveNodeRef('00000000-0000-4000-8000-000000000000', nodes)).toThrow('Node not found in the connected wallet.');
     expect(() => resolveNodeRef('not-a-node', nodes)).toThrow(/expected this app's node id \(UUID\) or an on-chain node address/);
   });
 });

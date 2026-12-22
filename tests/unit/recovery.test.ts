@@ -49,6 +49,11 @@ describe('fundingFromParsedTx', () => {
   it('returns the node key (transfer recipient) and moniker', () => {
     expect(fundingFromParsedTx(fundTx({ memo: 'fund node (DIGGO) IRELAND' }), WALLET)).toEqual({ operator: OPERATOR, moniker: '(DIGGO) IRELAND' });
   });
+  it('reads a payment that creates the account of a key from the wallet phrase', () => {
+    const tx = fundTx({ memo: 'fund node berlin' }) as unknown as { transaction: { message: { instructions: Array<{ parsed: unknown }> } } };
+    tx.transaction.message.instructions[0].parsed = { type: 'createAccount', info: { source: WALLET, newAccount: OPERATOR, lamports: 50_000_000, space: 0 } };
+    expect(fundingFromParsedTx(tx as never, WALLET)).toEqual({ operator: OPERATOR, moniker: 'berlin' });
+  });
   it('control: a transfer FROM someone else is not this wallet funding a node', () => {
     expect(fundingFromParsedTx(fundTx({ memo: 'fund node X', source: Keypair.generate().publicKey.toBase58() }), WALLET)).toBeNull();
   });
@@ -115,6 +120,14 @@ describe('buildAdoptedNode', () => {
     const n = buildAdoptedNode({ id, creds: { host: '1.2.3.4', port: 22, username: 'root' }, operator: OPERATOR, config: CB33_CONFIG, chain, running: false });
     expect(n.moniker).toBe('Recovered node 1.2.3.4:41000');
     expect(n.status).toBe('offline');
+  });
+  it('keeps every protocol and the port count of a node serving several', () => {
+    const config = `service = 'wireguard'\nservices = ['wireguard', 'hysteria2', 'xray']\n[api]\nport = 22100\n`;
+    const n = buildAdoptedNode({ id, creds: { host: 'h', port: 22, username: 'root' }, operator: OPERATOR, config, chain, running: true });
+    expect(n.serviceTypes).toEqual(['wireguard', 'hysteria2', 'xray']);
+    expect(n.portCount).toBe(6);
+    expect(node.serviceTypes).toBeUndefined(); // control: one protocol has no list
+    expect(node.portCount).toBeUndefined();
   });
   it('an unknown service string falls back to wireguard rather than an invalid type', () => {
     const n = buildAdoptedNode({ id, creds: { host: 'h', port: 22, username: 'root' }, operator: OPERATOR, config: 'service = "bogus"\n[api]\nport = 1\n', chain, running: true });

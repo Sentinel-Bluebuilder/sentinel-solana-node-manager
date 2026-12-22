@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import {
   boolFlag,
   checkArgs,
@@ -77,10 +77,33 @@ describe('checkArgs', () => {
   it('rejects surplus positionals', () => {
     // The surplus values are never echoed (they could be the words of an unquoted mnemonic).
     expect(() => checkArgs('x.y', 'u', args, parseArgs(['a', 'b']))).toThrow(/Too many arguments for x\.y \(1 unexpected/);
+    expect(() => checkArgs('x.y', 'u', [{ name: 'job', kind: 'positional', many: true, describe: '' }], parseArgs(['a', 'b', 'c']))).not.toThrow();
     expect(() => checkArgs('x.y', 'u', args, parseArgs(['a', 'b']))).not.toThrow(/\bb\b.*Usage/);
   });
   it('accepts a well-formed line', () => {
     expect(() => checkArgs('x.y', 'u', args, parseArgs(['a', '--format', 'txt', '--dry-run'], new Set(['dry-run'])))).not.toThrow();
+  });
+  // The dispatcher looks up the wallet and the node after checkArgs and before the command reads its options: a wrong
+  // line used to come back as "Node not found" or "No wallet yet" (cli-os.yml, 12-21). What is wrong on any profile is
+  // named here, first.
+  it('names a required option left out, before any lookup', () => {
+    expect(() => checkArgs('x.y', 'u', args, parseArgs(['a']))).toThrow(/Missing required --format/);
+  });
+  it('names an option given without its value', () => {
+    const p = parseArgs(['a', '--format'], new Set(['dry-run']));
+    expect(() => checkArgs('x.y', 'u', args, p)).toThrow(/--format requires a value/);
+    const lead = parseArgs(['a', '--format', '--dry-run'], new Set(['dry-run']));
+    expect(() => checkArgs('x.y', 'u', args, lead)).toThrow(/--format requires a value/);
+  });
+  it('names a yes/no option with another value', () => {
+    const p = parseArgs(['a', '--format', 'txt', '--dry-run=perhaps'], new Set(['dry-run']));
+    expect(() => checkArgs('x.y', 'u', args, p)).toThrow(/--dry-run takes no value \(or true\/false\)/);
+    for (const v of ['true', 'false', 'yes', 'no', '1', '0']) {
+      expect(() => checkArgs('x.y', 'u', args, parseArgs(['a', '--format', 'txt', `--dry-run=${v}`], new Set(['dry-run'])))).not.toThrow();
+    }
+  });
+  it('leaves a missing positional to the command (some take it as an option too)', () => {
+    expect(() => checkArgs('x.y', 'u', args, parseArgs(['--format', 'txt']))).not.toThrow();
   });
 });
 
@@ -110,6 +133,7 @@ describe('readArgFile (NM12)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nm12-'));
   const file = path.join(dir, 'key.pem');
   fs.writeFileSync(file, 'KEY-CONTENT');
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   it('returns the file contents (control)', async () => {
     await expect(readArgFile('key-file', file)).resolves.toBe('KEY-CONTENT');

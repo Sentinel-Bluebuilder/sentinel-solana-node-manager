@@ -6,15 +6,12 @@
  *
  * Runs every test surface this repo ships:
  *   1. tsc --noEmit    (both projects)
- *   2. vitest run      (unit + renderer; auto-rebuild better-sqlite3 for node ABI)
+ *   2. vitest run      (unit + renderer)
  *   3. CLI e2e harness (spends devnet SOL + tDVPN from the test wallet — gated;
  *      only runs if the app's CLI pipe is already open AND --skip-money is NOT passed)
- *   4. better-sqlite3 is restored to the Electron ABI on exit, so the
- *      app keeps working after the test run.
  *
  * Flags:
  *   --skip-money     skip the CLI e2e (no devnet tDVPN spent)
- *   --skip-rebuild   skip the better-sqlite3 ABI toggle (faster but flakier)
  *   --skip-typecheck skip tsc
  *
  * Exit codes:
@@ -42,7 +39,6 @@ const C = {
 const args = process.argv.slice(2);
 const flags = {
   skipMoney: args.includes('--skip-money'),
-  skipRebuild: args.includes('--skip-rebuild'),
   skipTypecheck: args.includes('--skip-typecheck'),
 };
 
@@ -149,17 +145,6 @@ if (flags.skipTypecheck) {
 
 // ─── 2. vitest ────────────────────────────────────────────────────────────
 header('2/4 vitest (unit + renderer)');
-let rebuiltForNode = false;
-if (!flags.skipRebuild) {
-  info('rebuilding better-sqlite3 for Node ABI…');
-  const r = await run('npm', ['run', 'rebuild:node'], { silent: true });
-  if (r.code === 0) {
-    rebuiltForNode = true;
-    pass('better-sqlite3 → Node ABI');
-  } else {
-    info(`rebuild:node exited ${r.code} (vitest may report sqlite failures) — proceeding anyway`);
-  }
-}
 const vRes = await run('npm', ['test']);
 if (vRes.code === 0) {
   pass('npm test');
@@ -167,13 +152,6 @@ if (vRes.code === 0) {
 } else {
   fail('npm test');
   record('vitest', false, `exit ${vRes.code}`);
-}
-
-if (rebuiltForNode) {
-  info('restoring better-sqlite3 to Electron ABI…');
-  const r = await run('npm', ['run', 'rebuild:electron'], { silent: true });
-  if (r.code === 0) pass('better-sqlite3 → Electron ABI');
-  else info(`${C.yellow}rebuild:electron exited ${r.code}${C.reset} — run \`npm run rebuild:electron\` manually before next \`npm run dev\``);
 }
 
 // ─── 3. CLI e2e (real-money) ──────────────────────────────────────────────

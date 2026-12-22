@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 397.7 311.7" role="img" aria-labelledby="solana-title">
+  <title id="solana-title">Solana</title>
+  <defs>
+    <linearGradient id="solana-a" x1="360.9" y1="351.5" x2="141.2" y2="-69.3" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#14F195"/>
+      <stop offset="1" stop-color="#9945FF"/>
+    </linearGradient>
+    <linearGradient id="solana-b" x1="264.8" y1="401.6" x2="45.2" y2="-19.1" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#14F195"/>
+      <stop offset="1" stop-color="#9945FF"/>
+    </linearGradient>
+    <linearGradient id="solana-c" x1="312.5" y1="376.7" x2="92.9" y2="-44.1" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#14F195"/>
+      <stop offset="1" stop-color="#9945FF"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#solana-a)" d="M64.6 237.9c4.6-4.6 10.9-7.2 17.4-7.2h303.5c11 0 16.5 13.3 8.7 21.1l-60 60c-4.6 4.6-10.9 7.2-17.4 7.2H13.3c-11 0-16.5-13.3-8.7-21.1l60-60Z"/>
+  <path fill="url(#solana-b)" d="M64.6 7.2C69.4 2.6 75.7 0 82 0h303.5c11 0 16.5 13.3 8.7 21.1l-60 60c-4.6 4.6-10.9 7.2-17.4 7.2H13.3c-11 0-16.5-13.3-8.7-21.1l60-60Z"/>
+  <path fill="url(#solana-c)" d="M333.2 121.6c-4.6-4.6-10.9-7.2-17.4-7.2H12.3c-11 0-16.5 13.3-8.7 21.1l60 60c4.6 4.6 10.9 7.2 17.4 7.2h303.5c11 0 16.5-13.3 8.7-21.1l-60-60Z"/>
+</svg>

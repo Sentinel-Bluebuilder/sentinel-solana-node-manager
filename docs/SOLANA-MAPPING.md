@@ -30,7 +30,7 @@ How every function of the Cosmos node-hosting app (Desktop/node-deployer-experim
 | Service ports (random at init) | public: wireguard/amneziawg `listen_port` (udp); openvpn `listen_port` (`protocol` udp/tcp); hysteria2 `listen_port` (udp); v2ray/xray `[[inbounds]] port` (tcp; transports `ws`/`grpc`/`tcp`). Internal, not published: `api_port`, `management_port`, `auth_port`, `stats_port` | SDK `ServerConfig` toml tags |
 | REALITY | carries 0 bytes here → the app strips `security = "reality"` inbounds from v2ray/xray configs | doc 26 §7, handoff |
 | Build context | `upstream/` root (dvpnd + dvpnctl replace `../sentinel-go-sdk`, `../sentinel-programs/clients/go`); build ARGs `SENTINEL_NETWORK=devnet SENTINEL_PROGRAM_ID SENTINEL_MINT` | `go.mod`, upstream `Dockerfile` |
-| RPC | public `https://api.devnet.solana.com` (all suites passed on it) + 429 backoff; Settings may add more | `ctl-home/config.toml` |
+| RPC | public `https://api.devnet.solana.com` (all suites passed on it); Settings may add more, tried in order | `ctl-home/config.toml` |
 | Stasis | x86_64, kernel 6.8, **wireguard + amneziawg modules loaded**, no Docker (the app's SSH flow installs it), 8 CPU / 31 GB / 400 GB free | read-only SSH check 2026-10-14 |
 
 ## Port pinning (makes all 6 protocols publishable)
@@ -50,7 +50,7 @@ mount `H` → `/root/.dvpnd`.
 | `isValidBech32` | bech32 | base58 `PublicKey` + `isOnCurve` |
 | `fetchBalance`/`refreshWalletBalance` | `getBalance(udvpn)` | SOL `getBalance` + ATA `getTokenAccountBalance`; `WalletState.balanceSOL` |
 | `sendTokens` | `MsgSend` | Token-2022 `transferChecked` (+ idempotent ATA create) and SOL `transfer`; genesis-hash check; retry on 429 / blockhash expiry |
-| `sentinel-client.ts` → `solana-client.ts` | Comet38/Stargate | `Connection` per URL, probe `getGenesisHash`+`getSlot`, same `withRpcTimeout` + cache, `sendTx()` with priority fee + backoff |
+| `sentinel-client.ts` → `solana-client.ts` | Comet38/Stargate | one `Connection` per URL through `rpc-gateway.ts`, `sendTx()` with priority fee; see "RPC use" |
 | deploy preflight | ≥ 1.05 DVPN | ≥ 0.06 SOL and ≥ 1 tDVPN; port block free; Docker healthy |
 | deploy funding | `MsgSend` 1 DVPN | one tx: 0.05 SOL → node key, create node ATA, 1 tDVPN (bond) |
 | keyring seed | `sentinelhub keys add` | `runOnce dvpnd init` → parse JSON → overwrite node key + write `CTLH/keys/owner.json` (0600, temp file + `rm`) → pin ports → strip REALITY → patch `[redeem] threshold = 1`, `[rpc]` |
@@ -65,14 +65,14 @@ mount `H` → `/root/.dvpnd`.
 | `updateNodePricing` | `MsgUpdateNodeDetails` | patch `[prices]` (3 fields) → restart → confirmed by `node show` |
 | **change protocol** (new) | none (2 fixed types) | patch `service` + pin that service's ports into the node's block + strip REALITY → restart → bit confirmed by `node show` |
 | **test node** (new) | none | client container from the same image: `dvpnd init --role client --owner <app wallet>` with the app wallet key, `session start --node <PDA> --new-channel --mode voucher --escrow 200000`, `curl` 1 MB through the tunnel, `session stop`, then the node `redeem`. Reports bytes (client + node), tx sigs, revenue delta. The channel is start-closed; **`sweep test channels`** closes after the 7200 s grace and withdraws the user balance back |
-| `removeNode` | stop + forget | `redeem` → stop container → `delist-node` → `close-node` (revenue auto-paid) → `unbonding` state with countdown → `withdraw-node-bond` → sweep node key tDVPN + SOL to the app wallet, close ATA. Stage stored in `removalStage`, resumable on relaunch |
+| `removeNode` | stop + forget | `redeem` → stop container → `close-node` (takes a listed node, no `delist-node` first) (revenue auto-paid) → `unbonding` state with countdown → `withdraw-node-bond` → sweep node key tDVPN + SOL to the app wallet, close ATA. Stage stored in `removalStage`, resumable on relaunch |
 | failed deploy | node purged | before `open_node`: sweep funds back; after: run the remove flow |
 | `publishNodeSpecs` | self-MsgSend memo | SPL Memo signed by the node key, `specs:v1:` kept; read via `getSignaturesForAddress` |
 | price modes | flat / oracle | flat only (no oracle in the program); USD box stays as an input helper |
 | service types | wireguard / v2ray | **all 6** in the deploy picker + NodeDetails switcher, each with a one-line description (obfuscated WG, proxy, UDP/QUIC, etc.) |
 | `classifyErr` | Cosmos rawLog | Anchor number → devnet name table (doc 14), plus lamports, blockhash, 429 |
 | `metrics.ts` | `earnings_udvpn`, `chain_height` | migration → `earnings_base`, `slot` |
-| settings | rpcUrls, chainId, gasPriceUdvpn | rpcUrls, `priorityFeeMicroLamports`; program/mint read-only |
+| settings | rpcUrls, chainId, gasPriceUdvpn | rpcUrls, `rpcMaxPerSecond`, `priorityFeeMicroLamports`, one pace per job of `src/shared/poll.ts`; program/mint read-only |
 | CLI (`cli-registry.ts`, `cli-server.ts`, `renderer/lib/cli.ts`) | Cosmos commands | rewired + `nodes.redeem`, `nodes.relist`, `nodes.setProtocol`, `nodes.test`, `nodes.withdrawBond`, `nodes.sweepTestChannels`, `wallet.importKey` |
 | Renderer (Wallet, WalletSetup, DeployLocal/Ssh/Batch, NodeDetails, Nodes, Settings, Help, Activity, OnChainSpecs, Progress) | `sent1`, udvpn, Msg* | base58, SOL + tDVPN, 3 prices, protocol picker/switcher, Test-node panel, unbonding countdown, listing expiry, explorer links `?cluster=devnet` |
 | `shared/types.ts` + IPC | Cosmos fields | `nodeOwner`, `nodePda`, `nodeId`, `portBlock`, `protocol`, `tlsSha256`, `balanceSOL`, `removalStage`, `unbondsAt`, price triple, `TestResult`; new channels wired through enum → main broadcast → preload subscribe |
@@ -97,7 +97,7 @@ mount `H` → `/root/.dvpnd`.
 
 | run | pass | fail | skip | notes |
 |---|---|---|---|---|
-| local, Docker Desktop (Windows) | 55 | 0 | 2 | AmneziaWG client host limitation (no nft_fib_ipv6); time-gated finish |
+| local, Docker Desktop (Windows) | 55 | 0 | 2 | AmneziaWG client (fixed 2026-12-13: no automatic IPv6 address on the tunnel); time-gated finish |
 | remote, Ubuntu 24.04 over SSH | 55 | 0 | 2 | inspect: provider firewall admits only 22/443; time-gated finish |
 
 All six protocols carried a paid session (1 MB) with revenue +1960 base units each, verified on chain.
@@ -115,3 +115,21 @@ All six protocols carried a paid session (1 MB) with revenue +1960 base units ea
 - `sendTx` never re-signs while the previous transaction's blockhash is still valid.
 - dvpnctl homes use the health-checked RPC (`pickRPC`), and the node key copy under
   `ctl/keys/` exists only for the duration of the call.
+
+## RPC use
+
+- `rpc-gateway.ts`: one connection per server. A token bucket per server and per method, at most 8 calls at once,
+  three lanes (transaction, user, background), one deadline per call. A server that refuses, is down or is behind
+  rests, and reads go to the next one. Errors inside a "200 OK" answer count too.
+- Public devnet, read from its own `x-ratelimit-*` headers (2026-12-14): per method in a sliding 10 s window.
+  10: getTransaction, getProgramAccounts, getSignaturesForAddress, getSignatureStatuses, getTokenAccountsByOwner.
+  20: sendTransaction. 50: getMultipleAccounts, getAccountInfo, getBlockHeight. Refused calls count too. The docs
+  say 40 per method; the headers win, and the gateway learns from them.
+- `account-cache.ts`: up to 100 accounts per call, with the slot, so an older answer never replaces a newer one.
+- `src/shared/poll.ts` + `scheduler.ts`: the only background timers for the chain. The wallet and node jobs share reads.
+  Hidden, or 5 minutes without input (`AWAY_SEC`), everything slows down; page reads use `everyMs(job)`, never `paceMs`.
+- `sendTx`: one server from blockhash to final status; the same signed bytes go out again every 5 s. Devnet makes
+  about 250 blocks a minute, so a transaction expires after about 36 s.
+- A node takes the RPC server and priority fee of Settings at its next start. Its fee is a total per transaction:
+  150,000 units times the price of Settings.
+- Count it: `settings.rpcUsage`, `poll.watch`, `tools/rpc-load`.
