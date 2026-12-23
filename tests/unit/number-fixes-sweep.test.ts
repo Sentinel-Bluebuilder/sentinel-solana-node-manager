@@ -10,6 +10,8 @@ const s = vi.hoisted(() => ({
   owner: '',
   balance: 400_000,
   closeStartedAt: 1,
+  status: 1,
+  mode: 0,
   offsetMs: 0,
   /** Channels whose account a direct read finds. */
   accounts: new Set<string>(),
@@ -35,7 +37,7 @@ vi.mock('../../src/main/services/dvpnctl', async (original) => ({
   programParams: async () => ({ channelCloseGraceSeconds: 60, vault: 'vault' }),
   ctl: async (_rt: unknown, cmd: string[]) => {
     s.commands.push(cmd[1]!);
-    if (cmd[1] === 'search') return [{ address: 'c1', value: { owner: s.owner, node: 'n1', status: 1, mode: 0, closeStartedAt: s.closeStartedAt, escrow: 500_000, redeemed: 100_000 } }];
+    if (cmd[1] === 'search') return [{ address: 'c1', value: { owner: s.owner, node: 'n1', status: s.status, mode: s.mode, closeStartedAt: s.closeStartedAt, escrow: 500_000, redeemed: 100_000 } }];
     return cmd[1] === 'show' ? { value: { balance: s.commands.includes('close-channel') ? s.balance : 0 } } : {};
   },
 }));
@@ -115,4 +117,26 @@ it('keeps a channel the search does not show yet, when its account is still ther
   const left = (s.store.testChannels as Array<{ channel: string }>).map((c) => c.channel);
   expect(left).toContain('fresh');
   expect(left).not.toContain('closed-long-ago');
+});
+
+it('closes an open stream (per-hour) test channel at once; start-close would be refused (chaos30 51137128221)', async () => {
+  const { sweepTestChannels } = await import('../../src/main/services/test-channels');
+  s.store.wallet = { address: s.owner };
+  s.store.testChannels = [{ channel: 'c1', node: 'n1', wallet: s.owner }];
+  s.store.testChannelRefunds = {};
+  s.status = 0;
+  s.mode = 1;
+  s.closeStartedAt = 0;
+  s.balance = 400_000;
+  s.commands.length = 0;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const run = sweepTestChannels();
+  await vi.advanceTimersByTimeAsync(60_000);
+  const r = await run;
+  expect(s.commands).not.toContain('start-close-channel');
+  expect(s.commands).toContain('close-channel');
+  expect(r).toMatchObject({ closed: ['c1'], pending: [], errors: [] });
+  s.status = 1;
+  s.mode = 0;
+  s.closeStartedAt = 1;
 });

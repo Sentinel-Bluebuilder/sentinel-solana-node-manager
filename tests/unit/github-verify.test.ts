@@ -10,11 +10,11 @@ vi.mock('electron', () => ({
 }));
 
 import {
-  compareFiles, filesMatch, parseFileList, parsePackages, PROOF_STEPS, verdictOf, VERIFY_LICENCE_BLOB,
+  changedBeyondSigning, compareFiles, filesMatch, parseFileList, parsePackages, PROOF_STEPS, verdictOf, VERIFY_LICENCE_BLOB,
   type BuildProvenance, type FileEntry, type ProofState, type ReleaseInfo, type VerifyReport,
 } from '../../src/shared/github-verify';
 import { isBuildStatement, unpackBundle, verifyProvenance, type ExpectedBuild } from '../../src/main/services/attestation';
-import { commitProof, gitHubLink, hashFolder, installRoot, releaseProof, sourceProof } from '../../src/main/services/github-verify';
+import { commitProof, gitHubLink, hashFolder, installRoot, judgeReproduced, macSignature, releaseProof, sourceProof, windowsSignature } from '../../src/main/services/github-verify';
 
 const A = 'a'.repeat(64);
 const B = 'b'.repeat(64);
@@ -93,6 +93,7 @@ describe('the files of this installation', () => {
     expect(filesMatch(c)).toBe(false);
     expect(filesMatch(compareFiles(list, [...list, file('version.dll')]))).toBe(false);
     expect(filesMatch(compareFiles(list, [...list, file('Uninstall Node Manager.exe')]))).toBe(true);
+    expect(filesMatch(compareFiles(list, [...list, file('resources/apparmor-profile'), file('resources/elevate.exe')]))).toBe(true);
   });
 
   it('sees one changed byte', async () => {
@@ -224,6 +225,64 @@ describe('the links', () => {
   });
 });
 
+describe('built again on a second machine', () => {
+  const about = { version: '1.0.0', os: 'win', arch: 'x64' } as const;
+  const files = [file('app.exe'), file('resources/app.asar')];
+  const listOf = (f: FileEntry[]) => ({ schema: 1 as const, version: '1.0.0', commit: C1, os: 'win' as const, arch: 'x64' as const, files: f });
+  const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+  const plain = Buffer.from(JSON.stringify(listOf(files)));
+  const result = (change: object = {}) => Buffer.from(JSON.stringify({ schema: 1, version: '1.0.0', commit: C1, unsigned: sha(plain), same: 2, total: 2, ...change }));
+  const signed = (r: Buffer) => [{ name: 'REPRODUCED-win-x64.json', sha256: sha(r) }, { name: 'UNSIGNED-win-x64.json', sha256: sha(plain) }];
+  const judge = (r: Buffer, released = files, subjects = signed(r)) => judgeReproduced(about, C1, subjects, listOf(released), r, plain);
+
+  it('counts when both files are signed and every file was equal', () => {
+    expect(judge(result())).toEqual({ same: 2, total: 2 });
+  });
+
+  it.each([
+    ['not every file was equal', { same: 1 }], ['another number of files', { same: 3, total: 3 }], ['another commit', { commit: 'f'.repeat(40) }],
+    ['another version', { version: '1.0.1' }], ['about another list', { unsigned: A }],
+  ])('does not count: %s', (_, change) => {
+    expect(judge(result(change))).toBeNull();
+  });
+
+  it('does not count when nobody signed the result or the list', () => {
+    const r = result();
+    expect(judge(r, files, [])).toBeNull();
+    expect(judge(r, files, signed(r).slice(0, 1))).toBeNull();
+    expect(judge(r, files, signed(r).slice(1))).toBeNull();
+  });
+
+  it('allows what code signing changes, and nothing else', () => {
+    expect(judge(result(), [file('app.exe', B), files[1]])).toEqual({ same: 2, total: 2 });
+    expect(judge(result(), [files[0], file('resources/app.asar', B)])).toBeNull();
+    expect(judge(result(), [...files, file('resources/extra.js')])).toBeNull();
+    expect(judge(result(), [files[0]])).toBeNull();
+    const mac = ['MacOS/Node Manager', '_CodeSignature/CodeResources', 'Frameworks/X.framework/Versions/A/X', 'Frameworks/X Helper.app/Contents/MacOS/X Helper'];
+    expect(changedBeyondSigning(mac.map((p) => file(p)), mac.map((p) => file(p, B)))).toEqual([]);
+    expect(changedBeyondSigning([file('Info.plist')], [file('Info.plist', B)])).toEqual(['Info.plist']);
+  });
+});
+
+describe('the certificate on the program', () => {
+  const subject = 'CN="Company, Inc.", O=Other, C=US';
+  it('Windows: only a valid one counts', () => {
+    expect(windowsSignature(`Valid|${subject}\r\n`)).toEqual({ valid: true, signer: 'Company, Inc.' });
+    expect(windowsSignature(`HashMismatch|${subject}`)?.valid).toBe(false);
+    expect(windowsSignature(`UnknownError|${subject}`)?.valid).toBe(false);
+    expect(windowsSignature('NotSigned|')).toBeNull();
+    expect(windowsSignature('')).toBeNull();
+  });
+
+  it('macOS: an ad-hoc signature names nobody and never counts', () => {
+    const dev = 'Authority=Developer ID Application: Company Inc (AB12)\nAuthority=Apple Root CA\n';
+    expect(macSignature(dev, true, true)).toEqual({ valid: true, signer: 'Company Inc (AB12)' });
+    expect(macSignature(dev, false, true)?.valid).toBe(false);
+    expect(macSignature(dev, true, false)?.valid).toBe(false);
+    expect(macSignature('Signature=adhoc\n', true, true)).toBeNull();
+  });
+});
+
 describe('a whole check', () => {
   const answers = new Map<string, () => Response>();
   const json = (v: unknown, init?: ResponseInit) => () => new Response(JSON.stringify(v), init);
@@ -270,6 +329,16 @@ describe('a whole check', () => {
     const r = await (await load()).verifyRun(true);
     expect(r.proofs.computer.state).toBe('none');
     expect(r.files).toBeNull();
+  });
+
+  it('counts the signed commits that led to this version, not later ones', async () => {
+    const commit = (sha: string, verified: boolean) => ({ sha, html_url: '', commit: { message: 'x', author: { date: '' }, verification: { verified } } });
+    answers.set(`${base}/commits?per_page=20`, json([commit('f'.repeat(40), false), commit(C1, true)]));
+    answers.set(`${base}/commits/v9.9.9`, json(commit(C1, true)));
+    answers.set(`${base}/commits?per_page=20&sha=${C1}`, json([commit(C1, true), commit('e'.repeat(40), true)]));
+    const r = await (await load()).verifyRun(true);
+    expect(r.history).toEqual({ signed: 2, total: 2 });
+    expect(r.commits[0].signed).toBe(false);
   });
 
   it('a development build has nothing to compare', async () => {

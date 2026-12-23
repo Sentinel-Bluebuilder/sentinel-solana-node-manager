@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { IDLE_WAIT_MS, dotScale, hexToRgb, nextFrameWait, stampDot } from '../../src/renderer/src/screens/overview/globe-draw';
 
-const still = { visible: true, focused: true, reduced: false, opening: false, handled: false, settling: false };
+const still = { visible: true, reduced: false, opening: false, handled: false, settling: false };
 
 it('starts every dot at its original distance and settles the last one within a second', () => {
   expect(dotScale(0, 0)).toBe(1.45);
@@ -22,15 +22,15 @@ describe('when the globe draws its next frame', () => {
     expect(nextFrameWait({ ...still, visible: false, opening: true, handled: true, settling: true })).toBeNull();
   });
 
-  it('stops while another window is in use, and for people who asked for less motion', () => {
-    expect(nextFrameWait({ ...still, focused: false })).toBeNull();
+  it('keeps a visible globe turning unless reduced motion is enabled', () => {
+    expect(nextFrameWait(still)).toBe(IDLE_WAIT_MS);
     expect(nextFrameWait({ ...still, reduced: true })).toBeNull();
   });
 
   it('opens and follows the hand at every refresh, and finishes easing back before it stops', () => {
-    expect(nextFrameWait({ ...still, focused: false, opening: true })).toBe(0);
+    expect(nextFrameWait({ ...still, opening: true })).toBe(0);
     expect(nextFrameWait({ ...still, reduced: true, handled: true })).toBe(0);
-    expect(nextFrameWait({ ...still, focused: false, settling: true })).toBe(IDLE_WAIT_MS);
+    expect(nextFrameWait({ ...still, settling: true })).toBe(IDLE_WAIT_MS);
   });
 });
 
@@ -71,7 +71,11 @@ describe('stampDot', () => {
   it('matches full-image coverage for fractional positions, overlaps and clipped dots', () => {
     const img = image(13, 11);
     const expected = new Uint8ClampedArray(img.data.length);
-    for (const [cx, cy, r, opacity] of [[4.75, 6.25, 1.84, 1], [5, 7.5, 2, 0.07], [-0.3, 0.7, 1.12, 0.6], [12.9, 11, 2.65, 1]]) {
+    const dots = [
+      [4.75, 6.25, 1.84, 1], [5, 7.5, 2, 0.07], [-0.3, 0.7, 1.12, 0.6], [12.9, 11, 2.65, 1],
+      [8.5, 3.5, 0.35, 0.07], [9.5, 4.5, 0.5, 1], [8, 5, 3.5, 0.4], [5, 5, 4.25, 0.07],
+    ];
+    for (const [cx, cy, r, opacity] of dots) {
       stampDot(img, cx, cy, r, [60, 140, 220], opacity);
       for (let y = 0; y < img.height; y++) {
         for (let x = 0; x < img.width; x++) {
