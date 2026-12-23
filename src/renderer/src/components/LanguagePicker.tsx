@@ -28,10 +28,9 @@ export function LanguagePicker({ wide = false }: { wide?: boolean }) {
       const { innerWidth, innerHeight } = window;
       const roomBelow = innerHeight - bounds.bottom - MENU_GAP - WINDOW_INSET;
       const roomAbove = bounds.top - MENU_GAP - WINDOW_INSET;
-      const maxHeight = Math.min(400, innerHeight * 0.7);
       const naturalHeight = menu.scrollHeight + menu.offsetHeight - menu.clientHeight;
-      const above = roomBelow < Math.min(naturalHeight, maxHeight) && roomAbove > roomBelow;
-      menu.style.maxHeight = `${Math.max(0, Math.min(maxHeight, above ? roomAbove : roomBelow))}px`;
+      const above = roomBelow < naturalHeight && roomAbove > roomBelow;
+      menu.style.maxHeight = `${Math.max(0, above ? roomAbove : roomBelow)}px`;
       const preferredLeft = getComputedStyle(trigger).direction === 'rtl' ? bounds.left : bounds.right - menu.offsetWidth;
       const left = Math.max(WINDOW_INSET, Math.min(preferredLeft, innerWidth - menu.offsetWidth - WINDOW_INSET));
       const top = above ? bounds.top - MENU_GAP - menu.offsetHeight : bounds.bottom + MENU_GAP;

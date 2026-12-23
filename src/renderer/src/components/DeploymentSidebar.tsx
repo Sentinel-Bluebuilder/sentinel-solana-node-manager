@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { DeploymentFunding, DEPLOY_MIN_DVPN } from './DeploymentForm';
+import { DeploymentFunding, DEPLOY_MIN_DVPN, useCompactDeployLayout } from './DeploymentForm';
 import { MIcon } from './MIcon';
 import { rich, t } from '../i18n';
 
@@ -13,6 +13,10 @@ interface Props {
   children: ReactNode;
 }
 
+const regularViews = ['rules', 'setup', 'guide'] as const;
+const compactViews = ['rules', 'setup', 'funding', 'guide'] as const;
+type View = typeof compactViews[number];
+
 function GuideTopic({ title, children }: { title: string; children: ReactNode }) {
   return (
     <details className="dl-guide" name="deployment-guide">
@@ -22,22 +26,58 @@ function GuideTopic({ title, children }: { title: string; children: ReactNode })
   );
 }
 
+function DeploymentSteps({ local, compact }: { local: boolean; compact: boolean }) {
+  const title = t('What happens during deployment');
+  const steps = (
+    <ol className="dl-deploy-steps">
+      <li><strong>{t('Check the host')}</strong>{local ? t('Check Docker, available ports and wallet funds on this computer.') : t('Connect over SSH and install Docker if the server needs it.')}</li>
+      <li>{rich('<0>Prepare the image</0>Use the checksum-verified download or build from source, as selected in Settings.', undefined, [<strong />])}</li>
+      <li>{rich('<0>Fund the node key</0>Send 0.05 SOL for rent and fees plus the required tDVPN bond.', undefined, [<strong />])}</li>
+      <li><strong>{t('Initialize the node')}</strong>{local ? t('Create the node identity, TLS pin and configuration on this computer.') : t('Create the node identity and transfer its key over SFTP with owner-only permissions.')}</li>
+      <li>{rich('<0>Register on devnet</0>The node key signs the transaction that opens the on-chain account.', undefined, [<strong />])}</li>
+      <li>{rich('<0>Start and verify</0>Start the container with its public ports and wait for its listing.', undefined, [<strong />])}</li>
+    </ol>
+  );
+  return compact ? (
+    <details className="dl-guide dl-guide-steps">
+      <summary>{title}<MIcon name="expand_more" size={16} /></summary>
+      {steps}
+    </details>
+  ) : (
+    <>
+      <header className="dl-panel-head"><h2>{title}</h2></header>
+      {steps}
+    </>
+  );
+}
+
 export function DeploymentSidebar({ mode, portRange, publicHost, showChecksFirst, attention, children }: Props) {
   const local = mode === 'local';
-  const [selectedView, setView] = useState<'rules' | 'setup' | 'guide'>();
-  const view = selectedView ?? (showChecksFirst ? 'setup' : 'rules');
+  const compact = useCompactDeployLayout();
+  const [selectedView, setView] = useState<View>(() => showChecksFirst ? 'setup' : 'rules');
+  const view = selectedView === 'funding' && !compact ? 'rules' : selectedView;
+  const labels: Record<View, string> = {
+    rules: t('Rules'),
+    setup: local ? t('Checks') : t('Network'),
+    funding: t('Wallet'),
+    guide: t('Guide'),
+  };
   return (
     <aside className="card dl-context" aria-label={local ? t('Local deployment information') : t('SSH deployment information')}>
       <div className="dl-view-switch" role="group" aria-label={t('Deployment information view')}>
-        {(['rules', 'setup', 'guide'] as const).map((item) => (
+        {(compact ? compactViews : regularViews).map((item) => (
           <button type="button" key={item} aria-pressed={view === item} title={item === 'setup' && attention ? t('Needs attention') : undefined} onClick={() => setView(item)}>
-            <span>{item === 'setup' ? (local ? t('Checks') : t('Network')) : item === 'rules' ? t('Rules') : t('Guide')}</span>
-            {item === 'setup' && attention && <MIcon name="warning" size={14} className="dl-view-warning" aria-hidden />}
+            <span>{labels[item]}</span>
+            {item === 'setup' && (
+              <span className="dl-view-warning-slot" aria-hidden="true">
+                {attention && <MIcon name="warning" size={14} className="dl-view-warning" />}
+              </span>
+            )}
           </button>
         ))}
       </div>
       <div className="dl-context-body" key={view}>
-        {view === 'rules' && <>
+        {view === 'rules' && (
           <section className="card dl-panel">
             <header className="dl-panel-head">
               <h2>{t('Deployment rules')}</h2>
@@ -60,11 +100,11 @@ export function DeploymentSidebar({ mode, portRange, publicHost, showChecksFirst
               <div><dt>{t('Settlement')}</dt><dd>{t('Nodes redeem vouchers signed by users on chain. Protocol fee is 2%.')}</dd></div>
             </dl>
           </section>
-          <DeploymentFunding />
-        </>}
+        )}
+        {(view === 'funding' || (!compact && view === 'rules')) && <DeploymentFunding />}
         {view === 'setup' && <>
           {children}
-          <details className="dl-access" open>
+          <details className="dl-access" open={!compact}>
             <summary className="dl-panel-head"><span>{t('Public access')}</span><span className="dl-access-range">{portRange ?? t('Invalid range')}</span><MIcon name="expand_more" size={16} /></summary>
             <div className="dl-network">
               <dl>
@@ -79,15 +119,7 @@ export function DeploymentSidebar({ mode, portRange, publicHost, showChecksFirst
         </>}
         {view === 'guide' && (
           <section className="card dl-panel">
-            <header className="dl-panel-head"><h2>{t('What happens during deployment')}</h2></header>
-            <ol className="dl-deploy-steps">
-              <li><strong>{t('Check the host')}</strong>{local ? t('Check Docker, available ports and wallet funds on this computer.') : t('Connect over SSH and install Docker if the server needs it.')}</li>
-              <li>{rich('<0>Prepare the image</0>Use the checksum-verified download or build from source, as selected in Settings.', undefined, [<strong />])}</li>
-              <li>{rich('<0>Fund the node key</0>Send 0.05 SOL for rent and fees plus the required tDVPN bond.', undefined, [<strong />])}</li>
-              <li><strong>{t('Initialize the node')}</strong>{local ? t('Create the node identity, TLS pin and configuration on this computer.') : t('Create the node identity and transfer its key over SFTP with owner-only permissions.')}</li>
-              <li>{rich('<0>Register on devnet</0>The node key signs the transaction that opens the on-chain account.', undefined, [<strong />])}</li>
-              <li>{rich('<0>Start and verify</0>Start the container with its public ports and wait for its listing.', undefined, [<strong />])}</li>
-            </ol>
+            <DeploymentSteps local={local} compact={compact} />
             <GuideTopic title={t('After deployment')}>{t('Open My Nodes and run Test node to check that users can connect. If the signed hardware report is published, Activity shows its transaction signature.')}</GuideTopic>
             <GuideTopic title={local ? t('Keeping the node online') : t('Keys and reconnection')}>
               {local

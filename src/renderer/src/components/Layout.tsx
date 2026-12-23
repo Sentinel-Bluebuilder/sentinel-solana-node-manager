@@ -36,8 +36,8 @@ export function Layout({ children }: PropsWithChildren) {
             {children}
           </div>
         </main>
+        <ToastStack />
       </div>
-      <ToastStack />
       <ConfirmModal />
       <Onboarding />
       <SeedPhraseModal key={walletEpoch} />

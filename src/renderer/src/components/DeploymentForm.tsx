@@ -1,5 +1,5 @@
 import { priceProblem } from '../../../shared/price';
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { keepAnswer, keptAnswer } from '../lib/kept-answers';
 import type { HostCapacity, VpnServiceType } from '../../../shared/types';
 import { fmtSpendable } from '../lib/format';
@@ -11,6 +11,16 @@ import { MIcon } from './MIcon';
 import '../screens/deploy-local.css';
 import './deployment-pricing.css';
 import { type Msg, intlLocale, msg, t } from '../i18n';
+
+export function useCompactDeployLayout(maxHeight = 680) {
+  const query = `(max-height: ${maxHeight}px)`;
+  const subscribe = useCallback((onChange: () => void) => {
+    const media = window.matchMedia?.(query);
+    media?.addEventListener('change', onChange);
+    return () => media?.removeEventListener('change', onChange);
+  }, [query]);
+  return useSyncExternalStore(subscribe, () => window.matchMedia?.(query)?.matches ?? false);
+}
 
 /** 1 tDVPN bond (returned on removal). */
 export const DEPLOY_MIN_DVPN = 1;
@@ -52,12 +62,17 @@ export function CapacityTable({ capacity, pending, dockerReachable }: CapacityPr
         <tbody>{resources.map(({ label, host, docker, divisor }) => (
           <tr key={label}>
             <th scope="row">{label}</th>
-            {[docker, host].map((value, i) => (
-              <td key={i}>
-                {known(value) ? <span className="cap-value">{(value / divisor).toLocaleString(intlLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span> :
-                  <span className="cap-missing">{i === 0 && dockerReachable === false ? t('Docker offline') : missing}</span>}
-              </td>
-            ))}
+            {[docker, host].map((value, i) => {
+              const offline = i === 0 && dockerReachable === false;
+              return (
+                <td key={i}>
+                  {known(value) ? <span className="cap-value">{(value / divisor).toLocaleString(intlLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span> :
+                    <span className="cap-missing">{offline ? t('Docker offline') : pending ? <>
+                      <span aria-hidden="true">—</span><span className="sr-only">{missing}</span>
+                    </> : missing}</span>}
+                </td>
+              );
+            })}
           </tr>
         ))}</tbody>
       </table>
@@ -312,12 +327,14 @@ export function DeploymentFunding() {
 // ─── Several protocols per node ───
 
 type DeployCapabilities = { multiProtocol: boolean; imageTag: string };
+const SINGLE_PROTOCOL: DeployCapabilities = { multiProtocol: false, imageTag: '' };
 
 /** What this build can deploy: several protocols per node, and the node image it pins. */
-export function useDeployCapabilities(): DeployCapabilities {
+export function useDeployCapabilities(): DeployCapabilities & { pending: boolean } {
   // The last answer is used at once: the single-protocol tiles were drawn first and swapped for the picker ~1.3 s
   // later, moving the whole form (screen audit 2026-12-16). Read again underneath as before.
-  const [caps, setCaps] = useState<DeployCapabilities>(() => keptAnswer<DeployCapabilities>('deploy:capabilities') ?? { multiProtocol: false, imageTag: '' });
+  const [caps, setCaps] = useState(() => keptAnswer<DeployCapabilities>('deploy:capabilities'));
+  const pending = !caps && typeof window.api.deploy?.capabilities === 'function';
   useEffect(() => {
     // The preload bridge only reloads on a full app restart, so a window that has been open
     // since before this call existed does not have it. Stay on the single-protocol defaults
@@ -333,12 +350,15 @@ export function useDeployCapabilities(): DeployCapabilities {
         keepAnswer('deploy:capabilities', c);
         if (live) setCaps(c);
       })
-      .catch((err: unknown) => console.warn('deploy capabilities unavailable', err));
+      .catch((err: unknown) => {
+        console.warn('deploy capabilities unavailable', err);
+        if (live) setCaps(SINGLE_PROTOCOL);
+      });
     return () => {
       live = false;
     };
   }, []);
-  return caps;
+  return { ...(caps ?? SINGLE_PROTOCOL), pending };
 }
 
 /** Whether this build can put several protocols on one node (needs a multi-protocol node image). */
