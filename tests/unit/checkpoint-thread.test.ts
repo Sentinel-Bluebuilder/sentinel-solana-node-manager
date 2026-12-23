@@ -131,6 +131,17 @@ describe('checkpoints run in a worker thread, not in the main process', () => {
     vi.doUnmock('../../src/main/services/logger');
   }, 30_000);
 
+  it('tells it from a read of the Earnings page too, which keeps its handle (live-checks 51068360678: never told)', async () => {
+    const info = vi.fn();
+    vi.doMock('../../src/main/services/logger', () => ({ log: { info, warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }));
+    const earnings = await import('../../src/main/services/earnings');
+    earnings.earningsDb();
+    await new Promise((done) => setTimeout(done, 1_200));
+    earnings.earningsDb();
+    expect(info.mock.calls.filter(([m]) => /background thread/.test(String(m))).length).toBe(1);
+    vi.doUnmock('../../src/main/services/logger');
+  }, 30_000);
+
   it('holds no connection between checkpoints: a database closed without stopping the thread can be deleted', async () => {
     const { getDB, recordSample } = await import('../../src/main/services/metrics');
     const { inWriteBatch } = await import('../../src/main/services/write-batch');

@@ -615,8 +615,22 @@ describe('J: Docker', () => {
     await press(/Refresh/);
     expect(screen.getByText('Docker is running')).toBeTruthy();
   });
+  const signedInWallet = { address: 'test-wallet', balanceDVPN: 0, createdAt: null, hasMnemonic: false };
+  it('shows a local zero only after a successful read for the signed-in wallet', async () => {
+    await open(off({ reason: 'desktop-not-running' }));
+    const title = () => screen.queryByRole('heading', { name: /Local nodes/ });
+    expect(title()).toBeNull();
+    act(() => useApp.setState({ wallet: signedInWallet, nodesRead: false }));
+    expect(title()).toBeNull();
+    act(() => useApp.setState({ nodesRead: true, nodesReadFailed: true }));
+    expect(title()).toBeNull();
+    act(() => useApp.setState({ nodesReadFailed: false }));
+    expect(screen.getByText('This wallet has no local nodes.')).toBeTruthy();
+    act(() => useApp.setState({ wallet: null }));
+    expect(title()).toBeNull();
+  });
   it('opens the node and the node list', async () => {
-    useApp.setState({ nodes: [node({ target: 'local' })] });
+    useApp.setState({ wallet: signedInWallet, nodesRead: true, nodes: [node({ target: 'local' })] });
     await open(off({ reason: 'desktop-not-running' }));
     await press(/alpha/);
     expect(navigate).toHaveBeenLastCalledWith({ name: 'node-details', id: 'n1' });

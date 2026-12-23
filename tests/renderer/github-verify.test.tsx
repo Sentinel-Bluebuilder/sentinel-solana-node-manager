@@ -17,8 +17,8 @@ const report: VerifyReport = {
     computer: { state: 'none', code: 'dev-build' },
   },
   repo: { licence: 'Sentinel dVPN License', createdAt: date, pushedAt: date, files: 321, testFiles: 42, bytes: null, languages: [] },
-  commits: [], runs: [], releases: [release], provenance: null, files: null,
-  nodeImage: { tag: '', url: '', files: [] }, packages: [],
+  commits: [], history: { signed: 0, total: 0 }, runs: [], releases: [release], provenance: null, files: null,
+  nodeImage: { tag: '', url: '', files: [] }, packages: [], reproduced: null, signature: null,
 };
 
 function mount(r: VerifyReport) {
@@ -107,4 +107,56 @@ it('keeps the rate-limit notice on the retry control and out of the report layou
   expect(document.querySelector('.gv-warning')).toBeNull();
   fireEvent.click(check);
   expect(window.api.verify.run).toHaveBeenCalledWith(true);
+});
+
+// ─── The ten standards ───
+
+const ok = (code: string) => ({ state: 'ok', code }) as VerifyReport['proofs']['source'];
+const perfect: VerifyReport = {
+  ...report,
+  app: { ...report.app, packaged: true, commit: 'a'.repeat(40) },
+  proofs: { source: ok('public'), commit: ok('commit-matches'), build: ok('built-by-github'), release: ok('files-proven'), computer: ok('same-files') },
+  commits: [{ sha: 'b'.repeat(40), title: 'later and unsigned', at: date, signed: false, url: '' }], history: { signed: 20, total: 20 },
+  releases: [{ ...release, immutable: true, assets: [
+    { name: 'setup.exe', size: 1, sha256: 'b'.repeat(64), url: '', proven: true }, { name: 'SBOM-v0.3.3.spdx.json', size: 1, sha256: 'b'.repeat(64), url: '', proven: true },
+  ] }],
+  provenance: { commit: 'a'.repeat(40), ref: 'refs/tags/v0.3.3', workflow: '', runUrl: '', runner: 'github-hosted', issuer: '', logIndex: '1', signedAt: date, subjects: [] },
+  reproduced: { same: 296, total: 296 }, signature: { valid: true, signer: 'Company' },
+};
+const rowState = (name: string) => within(screen.getByRole('table', { name: /Standards/ })).getByText(name).closest('tr')!.querySelector('.sy-tag')?.textContent;
+async function standardsOf(r: VerifyReport) {
+  mount(r);
+  fireEvent.click(await screen.findByRole('button', { name: 'Standards' }));
+  await screen.findByRole('table', { name: /Standards/ });
+}
+
+it('a perfect release meets all ten', async () => {
+  await standardsOf(perfect);
+  expect(screen.getAllByText('10 of 10 met').length).toBeGreaterThan(0);
+});
+
+it.each<[string, Partial<VerifyReport>]>([
+  ['Reproducible Builds', { reproduced: null }],
+  ['Code signing', { signature: null }],
+  ['Code signing', { signature: { valid: false, signer: 'Company' } }],
+  ['Public source', { proofs: { ...perfect.proofs, source: { state: 'bad', code: 'licence-changed' } as unknown as VerifyReport['proofs']['source'] } }],
+  ['Signed commits', { history: { signed: 19, total: 20 } }],
+])('only %s is open when only that is missing', async (name, change) => {
+  await standardsOf({ ...perfect, ...change });
+  expect(rowState(name)).not.toBe(rowState('Electron fuses'));
+  expect(screen.getAllByText('9 of 10 met').length).toBeGreaterThan(0);
+});
+
+it('on Linux the signature of the release workflow is the code signature', async () => {
+  await standardsOf({ ...perfect, app: { ...perfect.app, os: 'linux' }, signature: null });
+  expect(screen.getAllByText('10 of 10 met').length).toBeGreaterThan(0);
+});
+
+it('checking again too soon is a calm note, not a failure', async () => {
+  mount(perfect);
+  await screen.findByRole('button', { name: /Check again/ });
+  vi.mocked(window.api.verify.run).mockRejectedValue(new Error("Error invoking remote method 'verify:run': Error: You're going a bit too fast. Please wait a few seconds and try again."));
+  fireEvent.click(await screen.findByRole('button', { name: /Check again/ }));
+  await screen.findByText('Checked a moment ago. You can check again in a minute.');
+  expect(screen.queryByText('The check stopped')).toBeNull();
 });

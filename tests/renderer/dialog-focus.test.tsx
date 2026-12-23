@@ -50,6 +50,21 @@ describe('Tab with a window open', () => {
     expect(await walk(3)).toEqual(['no', 'yes', 'no']);
   });
 
+  // Journey 19 (C12, CI 51097574306): the Wallet page keeps its closed wallet picker (role=dialog, popover) in
+  // the page. It was taken for the open window: Tab moved focus nowhere, 60 presses out of 60.
+  it('a closed popover or hidden dialog is no window: Tab walks the page', async () => {
+    render(
+      <div>
+        <button>a</button>
+        {/* Closed, as Chromium shows it: its own sheet hides a popover that is not open (display: none). */}
+        <div role="dialog" style={{ display: 'none' }} {...{ popover: 'auto' }}><button>picker</button></div>
+        <dialog role="dialog" style={{ display: 'none' }}><button>shut</button></dialog>
+        <button>b</button>
+      </div>,
+    );
+    expect(await walk(2)).toEqual(['a', 'b']);
+  });
+
   it('without a window, walks the page as before', async () => {
     render(<div><button>a</button><button>b</button></div>);
     expect(await walk(2)).toEqual(['a', 'b']);
