@@ -243,6 +243,7 @@
   .nw-tools .nw-relay-card .nw-relay-actions { padding-block: 8px; }
 }
 @media (min-width: 901px) and (max-height: 740px) {
+  main:has(> .page-body > .nw-page) { --page-bottom-padding: 8px; }
   .nw-page { gap: 8px; }
   .nw-verdict { padding-block: 10px; }
   .nw-verdict .nw-actions { margin-top: 6px; }

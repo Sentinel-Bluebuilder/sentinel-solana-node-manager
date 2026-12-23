@@ -38,6 +38,9 @@ export function stampDot(img: Pixels, cx: number, cy: number, r: number, [red, g
   const y0 = Math.max(0, Math.floor(cy - r));
   const y1 = Math.min(height - 1, Math.floor(cy + r));
   const reachSquared = reach * reach;
+  const solidRadius = Math.max(0, r - 0.5);
+  const solidSquared = solidRadius * solidRadius;
+  const fullAlpha = Math.round(opacity * 255);
   for (let y = y0; y <= y1; y++) {
     const dy = y + 0.5 - cy;
     const dySquared = dy * dy;
@@ -45,9 +48,10 @@ export function stampDot(img: Pixels, cx: number, cy: number, r: number, [red, g
     for (let x = x0; x <= x1; x++, i += 4) {
       const dx = x + 0.5 - cx;
       const distanceSquared = dx * dx + dySquared;
-      if (distanceSquared >= reachSquared) continue;
-      const cover = Math.min(1, reach - Math.sqrt(distanceSquared));
-      const alpha = Math.round(cover * opacity * 255);
+      if (distanceSquared >= reachSquared || data[i + 3] >= fullAlpha) continue;
+      // Interior pixels have full coverage. Only the antialiased edge needs a square root.
+      const alpha = distanceSquared < solidSquared ? fullAlpha :
+        Math.round((reach - Math.sqrt(distanceSquared)) * opacity * 255);
       // Where two dots touch, the stronger one wins.
       if (alpha <= data[i + 3]) continue;
       data[i] = red;
@@ -64,8 +68,6 @@ export const IDLE_WAIT_MS = 25;
 export interface GlobeMotion {
   /** On screen, in a window that is not hidden. */
   visible: boolean;
-  /** The app is the active window. */
-  focused: boolean;
   /** The person asked the system for less motion. */
   reduced: boolean;
   /** The opening animation is still running. */
@@ -81,5 +83,5 @@ export function nextFrameWait(m: GlobeMotion): number | null {
   if (!m.visible) return null;
   if (m.opening || m.handled) return 0;
   if (m.settling) return IDLE_WAIT_MS;
-  return m.reduced || !m.focused ? null : IDLE_WAIT_MS;
+  return m.reduced ? null : IDLE_WAIT_MS;
 }

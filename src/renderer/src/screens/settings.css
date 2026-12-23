@@ -148,7 +148,8 @@
 .settings-chain-footer .btn { min-inline-size: 96px; min-block-size: 32px; }
 
 .saved-logins-card { --table-pager-padding: 10px 20px; }
-.saved-logins-card > .data-viewport[data-empty] { justify-content: center; }
+/* The empty state is one note, not a table: it needs no table's minimum height (it made the Servers tab scroll by 4 px). */
+.saved-logins-card > .data-viewport[data-empty] { justify-content: center; min-block-size: 0; }
 .saved-logins-card > .data-viewport[data-full-page] > .saved-logins-list { min-block-size: 100%; }
 .card-header.saved-logins-header {
   flex-direction: column;
@@ -205,6 +206,13 @@
 .saved-logins-status > .material-symbols-outlined { flex: none; color: var(--text-dim); }
 .saved-logins-status p { margin: 0; }
 .saved-logins-status p + p { margin-block-start: 4px; }
+/* A 720 px window missed fitting the Servers tab by 20 px with no saved logins (gm-run-21): less air around the
+   empty note and in the card's header. */
+@media (max-height: 760px) {
+  .card-header.saved-logins-header { padding-block: 8px; }
+  .saved-logins-card > .data-viewport[data-empty] { padding-block: 8px; }
+  .saved-logins-status { padding-block: 8px; }
+}
 .settings-panel .card-body > .sy-mono, .settings-panel .sy-mono { overflow-wrap: anywhere; }
 @container (max-width: 620px) {
   .settings-panel .card-header, .settings-panel .sy-set,
