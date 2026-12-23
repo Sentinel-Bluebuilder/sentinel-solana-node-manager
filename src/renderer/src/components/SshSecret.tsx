@@ -23,7 +23,7 @@ export const secretFields = (s: SshSecretValue): { password?: string; privateKey
 export function SshSecret({ value, onChange }: { value: SshSecretValue; onChange: (next: SshSecretValue) => void }) {
   const set = (patch: Partial<SshSecretValue>): void => onChange({ ...value, ...patch });
   return (
-    <div className="flex flex-col gap-1.5 col-span-full">
+    <div className="ssh-secret flex flex-col gap-1.5 col-span-full" data-mode={value.mode}>
       <div className="flex gap-2" role="group" aria-label={t('Authentication method')}>
         {(['password', 'key'] as const).map((mode) => (
           <button key={mode} type="button" aria-pressed={value.mode === mode}

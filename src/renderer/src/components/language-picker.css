@@ -10,6 +10,7 @@
 .lang-menu {
   position: fixed; inset: auto; margin: 0; box-sizing: border-box; padding: 4px;
   min-width: min(190px, calc(100vw - 16px)); max-width: calc(100vw - 16px); overflow-y: auto;
+  overscroll-behavior-y: contain;
   background: linear-gradient(var(--bg-card), var(--bg-card)), var(--bg); border: 1px solid var(--border); border-radius: var(--radius-md);
   color: var(--text);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);

@@ -2,7 +2,11 @@
    Every chart card and the box beside it have this one size, on every tab, view and range.
    A tab must not set a size of its own; tests/renderer/report-pair.test.tsx holds them to it. */
 .report-pair {
-  --report-card-size: 380px;
+  /* 380 px, except in windows about 1010-1056 px tall, where a node's Overview missed fitting by up to 24 px
+     (1920×1032) and scrolled: there the cards give up that much, down to 356 px. Lower windows keep 380 px: the page
+     scrolls there anyway, and smaller cards made their own bodies scroll (gm-run-21, 1280×720). Still one size for
+     every tab at a given window height. */
+  --report-card-size: clamp(356px, max(calc(100vh - 676px), calc(1592px - 120vh)), 380px);
   /* The line of the hours, and the hours themselves while they are open (hours-strip.css). */
   --report-hours-size: 37px;
   display: grid;
@@ -24,7 +28,9 @@
 
 /* The plot takes what is left, so the legend, caption and hours stand in the same place on every card. */
 .report-pair .er-chart { flex: 1; min-block-size: 0; gap: 8px; }
-.report-pair .er-chart > [role='img'] { flex: 1 1 0; min-block-size: 80px; }
+/* 56 px, not 80: three series wrap the legend to a second row, and an 80 px floor then pushed the traffic card's
+   body 24 px past its height (node Overview, Data served, 1280×720; god mode run 24). */
+.report-pair .er-chart > [role='img'] { flex: 1 1 0; min-block-size: 56px; }
 .report-pair .er-chart-caption { flex: none; margin-block-start: -10px; }
 .report-pair :is(.er-chart-empty, .er-chart-loading, .peer-history-frame, .peer-history-empty) { flex: 1; min-block-size: 80px; }
 .er-chart-loading { display: grid; place-content: center; }

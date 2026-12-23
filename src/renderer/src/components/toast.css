@@ -4,6 +4,21 @@
    the title, and the icon and the close cross stand 17 px from the left, top and right edges.
    Change a size here and measure again (design standard, docs/toast-dialog-review/source/measure-all.js). */
 
+.toast-stack {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 372px));
+  justify-content: end;
+  gap: 8px;
+  align-self: end;
+  inline-size: min(100%, 784px);
+  max-block-size: 32vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 16px 12px;
+}
+.toast-stack:empty { display: none; }
+
 .toast {
   --tone: var(--accent);
   position: relative;

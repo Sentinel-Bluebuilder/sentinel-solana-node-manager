@@ -5,8 +5,7 @@ import { t } from '../i18n';
 import './toast.css';
 
 /**
- * Toast stack, rendered as a fixed-position portal in the top-right.
- * Toasts are pushed onto the Zustand store from anywhere in the app via
+ * Toasts reserve space below the page so they cannot cover controls. Any page can push them via
  * `useApp.getState().pushToast(...)`.
  */
 export function ToastStack() {
@@ -46,7 +45,7 @@ export function ToastStack() {
   useEffect(() => () => clocks.current.forEach((clock) => clearTimeout(clock.timer)), []);
 
   return (
-    <div className="fixed top-4 end-4 z-50 flex flex-col gap-2 max-w-[calc(100vw-32px)] w-[372px]"
+    <div className="toast-stack"
       onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
       onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
       {toasts.map((toast) => {
