@@ -7,6 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, lstatSync, readFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 
 const root = join(__dirname, '..', '..');
 const require = createRequire(import.meta.url);
@@ -60,6 +61,16 @@ describe('stable file times in installers (M4)', () => {
     await hook({ targetPresentableName: 'DMG', file: '/x/a.dmg', arch: 1 });
     expect(lstatSync(join(x64, 'Demo.app')).mtimeMs).toBe(1700000000 * 1000);
     expect(lstatSync(join(arm, 'Demo.app')).mtimeMs).not.toBe(1700000000 * 1000);
+  });
+
+  // same-build.yml run 51372612164: two debs of one commit differed in changelog.gz, which fpm dates itself.
+  it('hands the commit time to the packagers it starts, and keeps a time that was given', async () => {
+    const hook = require(hookPath) as (ctx: unknown) => Promise<void>;
+    await hook({ targetPresentableName: 'deb', file: '/x/a.deb', arch: 1 });
+    expect(process.env.SOURCE_DATE_EPOCH).toBe(execFileSync('git', ['log', '-1', '--format=%ct'], { encoding: 'utf8' }).trim());
+    process.env.SOURCE_DATE_EPOCH = '1700000000';
+    await hook({ targetPresentableName: 'deb', file: '/x/a.deb', arch: 1 });
+    expect(process.env.SOURCE_DATE_EPOCH).toBe('1700000000');
   });
 
   it('refuses a SOURCE_DATE_EPOCH that is not a whole number of seconds', async () => {

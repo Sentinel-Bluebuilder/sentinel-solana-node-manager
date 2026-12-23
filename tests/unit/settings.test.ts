@@ -30,7 +30,7 @@ describe('settings persistence', () => {
     const s = await getSettings();
     expect(s.priorityFeeMicroLamports).toBe(0);
     expect(s.rpcUrls).toEqual(['https://api.devnet.solana.com']);
-    expect(s.upstreamDir).toMatch(/sentinel-solana[\\/]upstream$/);
+    expect(s.upstreamDir).toMatch(/sentinel-dvpnd[\\/]upstream$/);
     expect(s.dockerSocket).toBe('');
     expect(s.seenOnboarding).toBe(false);
   });
@@ -101,7 +101,7 @@ describe('settings validation', () => {
     await expect(updateSettings({ upstreamDir: '' })).rejects.toThrow(/The default folder is not a node source folder/);
     expect((await updateSettings({ upstreamDir: src })).upstreamDir).toBe(src);
 
-    const fallback = path.join(tmp, 'home', 'Desktop', 'sentinel-solana', 'upstream');
+    const fallback = path.join(tmp, 'home', 'sentinel-dvpnd', 'upstream');
     await fs.mkdir(path.join(fallback, 'sentinel-dvpnd'), { recursive: true });
     expect((await updateSettings({ upstreamDir: '' })).upstreamDir).toBe(fallback);
   });
