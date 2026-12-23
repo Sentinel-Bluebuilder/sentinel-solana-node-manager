@@ -509,15 +509,15 @@ function NodeImage({ image }: { image: VerifyReport['nodeImage'] }) {
 type Level = 'met' | 'partly' | 'no' | 'open';
 
 /** These can be judged without GitHub. */
-const LOCAL_STANDARDS = new Set(['Electron fuses', 'Reproducible Builds', 'Code signing']);
+const LOCAL_STANDARDS = new Set(['Electron fuses']);
 
 function standards(r: VerifyReport): { name: string; url: string; what: string; level: Level; why: string }[] {
   const own = r.releases.find((x) => x.tag === `v${r.app.version}`);
   const built = r.proofs.build.state === 'ok';
-  const signed = r.commits.filter((c) => c.signed).length;
+  const { signed, total } = r.history;
   return [
-    { name: 'Open Source Definition', url: 'https://opensource.org/osd', what: t('A licence everyone may use, change and share under'),
-      level: r.repo?.licence === 'MIT' ? 'met' : 'no', why: r.repo?.licence ?? t('None') },
+    { name: 'Public source', url: `${VERIFY_REPO_URL}/blob/main/LICENSE`, what: t('Anyone can read the code. The licence says how it may be used'),
+      level: r.proofs.source.state === 'ok' ? 'met' : 'no', why: r.repo?.licence ?? t('None') },
     { name: 'SHA-256', url: 'https://csrc.nist.gov/pubs/fips/180-4/upd1/final', what: t('A fingerprint for every file'),
       level: own?.assets.length && own.assets.every((a) => a.sha256) ? 'met' : 'no', why: own ? t('{count} files', { count: own.assets.length }) : t('There is no public release of this version.') },
     { name: 'SLSA Build', url: 'https://slsa.dev/spec/v1.2/build-track-basics', what: t('Signed record of how a file was built'),
@@ -532,11 +532,15 @@ function standards(r: VerifyReport): { name: string; url: string; what: string; 
     { name: 'Electron fuses', url: 'https://www.electronjs.org/docs/latest/tutorial/fuses', what: t('The app loads only the code it was built with'),
       level: r.app.packaged ? 'met' : 'no', why: r.app.packaged ? t('Switched on in this build') : t('Off in a development build') },
     { name: 'Signed commits', url: 'https://docs.github.com/en/authentication/managing-commit-signature-verification/about-commit-signature-verification', what: t('Proof of who wrote each change'),
-      level: signed === 0 ? 'no' : signed === r.commits.length ? 'met' : 'partly', why: t('{signed} of the last {total} commits', { signed, total: r.commits.length }) },
+      level: signed === 0 ? 'no' : signed === total ? 'met' : 'partly', why: t('{signed} of the last {total} commits', { signed, total }) },
     { name: 'Reproducible Builds', url: 'https://reproducible-builds.org/docs/definition/', what: t('Anyone can build the same file again'),
-      level: 'no', why: t('A tool to compare is in the source. No result is published yet') },
-    { name: 'Code signing', url: 'https://learn.microsoft.com/windows/win32/seccrypto/cryptography-tools', what: t('A certificate that Windows and macOS recognise'),
-      level: 'no', why: t('The installers are not signed, so the system warns at the first start') },
+      level: r.reproduced ? 'met' : 'no', why: r.reproduced ? t('{same} of {total} files came out the same', { same: r.reproduced.same, total: r.reproduced.total }) : t('A tool to compare is in the source. No result is published yet') },
+    // Linux checks no certificate: there the signature of the release workflow is the one on every file.
+    r.app.os === 'linux'
+      ? { name: 'Code signing', url: 'https://docs.sigstore.dev/', what: t('A signature on every program file'),
+        level: built ? 'met' : 'no', why: built ? t('Signed by the release workflow') : t('No signature for this release') }
+      : { name: 'Code signing', url: 'https://learn.microsoft.com/windows/win32/seccrypto/cryptography-tools', what: t('A certificate that Windows and macOS recognise'),
+        level: r.signature?.valid ? 'met' : 'no', why: r.signature?.valid ? r.signature.signer : t('The installers are not signed, so the system warns at the first start') },
   ];
 }
 
@@ -780,6 +784,7 @@ export function GitHubVerify() {
   const [r, setReport] = useKeptState<VerifyReport | null>('verify:report', null);
   const [busy, setBusy] = useState(true);
   const [failed, setFailed] = useState('');
+  const [tooSoon, setTooSoon] = useState(false);
   const live = useRef(true);
   const page = useRef<HTMLDivElement>(null);
   const [tab, setTabState] = useState<Tab>(savedTab);
@@ -796,11 +801,15 @@ export function GitHubVerify() {
   const run = useCallback(async (force: boolean) => {
     setBusy(true);
     setFailed('');
+    setTooSoon(false);
     try {
       const next = await window.api.verify.run(force);
       if (live.current) setReport(next);
     } catch (err) {
-      if (live.current) setFailed((err as Error).message);
+      const message = (err as Error).message;
+      // Pressed again and again: the result on the page is seconds old, so nothing went wrong.
+      if (live.current && message.includes('going a bit too fast')) setTooSoon(true);
+      else if (live.current) setFailed(message);
     } finally {
       if (live.current) setBusy(false);
     }
@@ -853,6 +862,7 @@ export function GitHubVerify() {
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void run(true)}>{busy ? t('Checking') : t('Try again')}</button>
         </Warning>
       )}
+      {tooSoon && !busy && <p className="sy-foot sy-caption" role="status">{t('Checked a moment ago. You can check again in a minute.')}</p>}
       {failed && !busy && (
         <Warning tone="yellow" icon="error" title={t('The check stopped')} body={failed}>
           <button type="button" className="btn btn-primary" onClick={() => void run(true)}>{t('Try again')}</button>

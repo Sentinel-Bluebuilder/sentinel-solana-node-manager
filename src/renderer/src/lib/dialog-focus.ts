@@ -12,9 +12,30 @@ function level(el: Element): number {
   return top;
 }
 
+/** Whether a dialog is really open: not hidden, not a closed <dialog>, not a closed popover. The Wallet page keeps
+ *  its closed wallet picker (role=dialog, popover) in the page; taken for an open window, it held every Tab (C12,
+ *  journey 19 on CI 51097574306: focus moved nowhere in 60 presses). */
+function isOpen(dialog: HTMLElement): boolean {
+  for (let e: HTMLElement | null = dialog; e; e = e.parentElement) {
+    if (e.hidden || getComputedStyle(e).display === 'none') return false;
+    if (e instanceof HTMLDialogElement && !e.open) return false;
+    if (e.hasAttribute('popover')) {
+      let shown = false;
+      try {
+        shown = e.matches(':popover-open');
+      } catch (err) {
+        console.debug('dialog-focus: :popover-open not supported here', err);
+      }
+      if (!shown) return false;
+    }
+  }
+  return true;
+}
+
 /** The dialog in front, or undefined when none is open. */
 function frontDialog(): HTMLElement | undefined {
   return [...document.querySelectorAll<HTMLElement>(DIALOGS)]
+    .filter(isOpen)
     .map((el) => ({ el, z: level(el) }))
     .sort((a, b) => a.z - b.z)
     .pop()?.el;

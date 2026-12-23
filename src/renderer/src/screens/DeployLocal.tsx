@@ -11,13 +11,14 @@ import { RelaySetup } from '../components/RelaySetup';
 import './system.css';
 import { readNetwork, readRelay, useNetwork } from '../store/network';
 import { useApp } from '../store/app';
-import { ALL_PROTOCOLS, CheckRow, DeploymentCapacity, DeploymentPricing, DeploymentProtocolPicker, DEPLOY_MIN_DVPN, DEPLOY_MIN_SOL, PROTOCOL_OPTIONS, deployProtocols, nodePortCount, useMultiProtocol } from '../components/DeploymentForm';
+import { ALL_PROTOCOLS, CheckRow, DeploymentCapacity, DeploymentPricing, DeploymentProtocolPicker, DEPLOY_MIN_DVPN, DEPLOY_MIN_SOL, PROTOCOL_OPTIONS, deployProtocols, nodePortCount, useCompactDeployLayout, useDeployCapabilities } from '../components/DeploymentForm';
 import type { DockerOverview, LocalSystemReport, VpnServiceType } from '../../../shared/types';
 import { fixed, rich, t } from '../i18n';
 export { PROTOCOL_OPTIONS } from '../components/DeploymentForm';
 
 
 export function DeployLocal() {
+  const compact = useCompactDeployLayout();
   const { navigate, nodes, pushToast, wallet, settings, saveSettings, refreshSettings } =
     useApp();
   // The box snaps back to the saved value on its own; say why.
@@ -38,7 +39,9 @@ export function DeployLocal() {
   const [service, setService] = useState<VpnServiceType>('wireguard');
   // Every protocol on by default, WireGuard the main one (owner 12-21).
   const [services, setServices] = useState<VpnServiceType[]>(ALL_PROTOCOLS);
-  const multiProtocol = useMultiProtocol();
+  const { multiProtocol, pending: checkingProtocols } = useDeployCapabilities();
+  // Keep the protocol picker in place while the desktop confirms which image it can deploy.
+  const showMultipleProtocols = multiProtocol || (checkingProtocols && settings?.nodeImageSource !== 'source');
   const [pricingUnit, setPricingUnit] = useState<PricingUnit>('tDVPN');
   const [gigabytePrice, setGigabytePrice] = useState('0.002');
   const [hourlyPrice, setHourlyPrice] = useState('0.001');
@@ -60,16 +63,12 @@ export function DeployLocal() {
   // Nodes of another wallet are not in this list, but they hold ports and slots of this computer too.
   const others = useApp((s) => s.otherLocal).filter((n) => !n.removalStage || n.removalStage === 'redeem' || n.removalStage === 'stop');
   // The block grows with the protocols chosen; other nodes keep their own block size (5 by default).
-  const PORT_BLOCK = nodePortCount(multiProtocol ? services : [service]);
+  const PORT_BLOCK = nodePortCount(showMultipleProtocols ? services : [service]);
   const overlaps = (p: number) => [...localNodes, ...others].some((n) => p < n.port + (n.portCount ?? 5) && n.port < p + PORT_BLOCK);
   const suggestedPort = [20000, 20010, 20020, 20030, 20040, 20050].find((p) => !overlaps(p)) ?? 20100;
-  const [port, setPort] = useState(suggestedPort);
-  // Until a port is typed, it follows the suggestion: the block grows when the protocol list arrives or changes
-  // (5 ports for one protocol, 11 for all six), and a first port picked for 5 may overlap another node at 11.
-  const [portTyped, setPortTyped] = useState(false);
-  useEffect(() => {
-    if (!portTyped) setPort(suggestedPort);
-  }, [portTyped, suggestedPort]);
+  // Derive the untouched port from the current range so changing protocols cannot show a transient overlap.
+  const [typedPort, setTypedPort] = useState<number | null>(null);
+  const port = typedPort ?? suggestedPort;
   const used = localNodes.length + others.length;
   const atCap = used >= MAX_LOCAL_NODES;
   const nearCap = used >= MAX_LOCAL_NODES - 1 && !atCap;
@@ -223,7 +222,7 @@ export function DeployLocal() {
   const fieldsOk = moniker.trim().length >= 3 && portValid && publicHostValid && countryValid;
   const dockerRequired = report?.dockerReachable === false;
   const showDockerStart = dockerRequired && report?.dockerReason === 'desktop-not-running' && report.dockerDesktop?.startable;
-  const blocker = checking ? t('Checking this computer')
+  const blocker = checking || checkingProtocols ? t('Checking this computer')
     : reportFailed ? t('Retry the computer check')
     : !report?.osCompatible || !report.memoryOk ? t('Check computer requirements')
     : atCap ? t('Local node limit reached')
@@ -238,6 +237,9 @@ export function DeployLocal() {
     : way === 'direct' ? t('Ready to deploy. Users connect directly.')
     : way === 'ports' ? t('Ready to deploy. Open ports {ports} on your router so users can connect.', { ports })
     : t('Ready to deploy');
+  const status = blocker ?? priceError ?? (readingNetwork ? t('Checking whether users can connect')
+    : !dockerRequired && !blocked ? ready : null);
+  const statusPending = checking || checkingProtocols || (!blocker && !priceError && readingNetwork);
 
   return (
     <div className="dl-workspace dl-local-workspace">
@@ -248,7 +250,8 @@ export function DeployLocal() {
       <div className="dl-work-columns">
         <div className="card dl-card dl-work-form">
           <div className="dl-body">
-            <DeploymentProtocolPicker value={service} onChange={setService} {...(multiProtocol ? { values: services, onChangeValues: setServices } : {})} />
+            <DeploymentProtocolPicker compact={compact} disabled={checkingProtocols} value={service} onChange={setService}
+              {...(showMultipleProtocols ? { values: services, onChangeValues: setServices } : {})} />
             <hr className="dl-form-divider" />
             <DeploymentCapacity pending={checking} dockerReachable={report?.dockerReachable} modelClassName="row-text dl-local-cpu-model" capacity={{
               cpuModel: report?.cpuModel,
@@ -274,7 +277,7 @@ export function DeployLocal() {
                 <input
                   type="number"
                   value={port || ''}
-                  onChange={(e) => { setPortTyped(true); setPort(Number(e.target.value)); }}
+                  onChange={(e) => setTypedPort(Number(e.target.value))}
                   className="field-input"
                   aria-invalid={!portValid}
                 />
@@ -336,31 +339,28 @@ export function DeployLocal() {
                     {!publicHostValid ? t('Enter a public host name or IP address.') : t('Use a two-letter country code.')}
                   </p>
                 )}
-                {settings && (
-                  <div className="dl-preferences">
-                    <label>
-                      <input type="checkbox" checked={settings.minimizeToTrayOnClose} onChange={(e) => void saveSettings({ minimizeToTrayOnClose: e.target.checked }).catch(settingNotSaved)} />
-                      <span>{t('Minimize to tray on close')}<small>{t('Keep monitoring the node in the background.')}</small></span>
-                    </label>
-                    <label>
-                      <input type="checkbox" checked={settings.stopNodesOnQuit} onChange={(e) => void saveSettings({ stopNodesOnQuit: e.target.checked }).catch(settingNotSaved)} />
-                      <span>{t('Stop nodes on exit')}<small>{t('Turn off to leave nodes running in Docker.')}</small></span>
-                    </label>
-                  </div>
-                )}
+                <fieldset className="dl-preferences" disabled={!settings}>
+                  <label>
+                    <input type="checkbox" checked={settings?.minimizeToTrayOnClose ?? false} onChange={(e) => void saveSettings({ minimizeToTrayOnClose: e.target.checked }).catch(settingNotSaved)} />
+                    <span>{t('Close to tray and keep monitoring.')}</span>
+                  </label>
+                  <label>
+                    <input type="checkbox" checked={settings?.stopNodesOnQuit ?? false} onChange={(e) => void saveSettings({ stopNodesOnQuit: e.target.checked }).catch(settingNotSaved)} />
+                    <span>{t('Stop nodes in Docker when quitting.')}</span>
+                  </label>
+                </fieldset>
               </div>
             </details>
           </div>
           <footer className={blocked ? 'dl-launch dl-launch-blocked' : 'dl-launch'}>
             {/* Everything that stops this deploy, in one place: the computer or the form first, then the network. */}
             <div className="dl-reasons" role={blocked ? undefined : 'status'}>
-              {(blocker || priceError || !(dockerRequired || blocked || readingNetwork)) && (
+              {status && (!blocked || !statusPending) && (
                 <div className="dl-runtime" role={blocked ? 'status' : undefined}>
-                  <span className={`dl-runtime-dot${checking ? '' : blocker || priceError ? ' offline' : ' ready'}`} aria-hidden />
-                  <span>{blocker ?? priceError ?? ready}{blocker && !checking && atCap && <>{' '}<button type="button" className="dl-text-action" onClick={() => navigate({ name: 'nodes' })}>{t('Manage nodes')}</button></>}</span>
+                  <span className={`dl-runtime-dot${statusPending ? '' : blocker || priceError ? ' offline' : ' ready'}`} aria-hidden />
+                  <span>{status}{blocker && !statusPending && atCap && <>{' '}<button type="button" className="dl-text-action" onClick={() => navigate({ name: 'nodes' })}>{t('Manage nodes')}</button></>}</span>
                 </div>
               )}
-              {readingNetwork && <div className="dl-runtime"><span className="dl-runtime-dot" aria-hidden /><span>{t('Checking whether users can connect')}</span></div>}
               {blocked && (
                 <div className="dl-connectivity-notice">
                   <span className="dl-connectivity-icon"><MIcon name="warning" size={16} aria-hidden /></span>
@@ -398,7 +398,7 @@ export function DeployLocal() {
           </footer>
         </div>
 
-        <DeploymentSidebar mode="local" showChecksFirst={dockerRequired}
+        <DeploymentSidebar mode="local" showChecksFirst={!report || dockerRequired}
           attention={reportFailed || atCap || networkPass === false || !!report && !(report.osCompatible && report.memoryOk && report.dockerReachable)}
           portRange={portValid ? `${port}–${port + PORT_BLOCK - 1}` : null}
           publicHost={publicHost.trim()}>

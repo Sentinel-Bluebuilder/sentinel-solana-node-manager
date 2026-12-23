@@ -1,12 +1,13 @@
 import { pricesError } from '../lib/price';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { NodeKeyChoice, nodeKeyField, type NodeKeyKind } from '../components/NodeKeyChoice';
 import { PageHeader } from '../components/PageHeader';
 import { MIcon } from '../components/MIcon';
+import { ModalLayer } from '../components/ModalLayer';
 import { TrustServerKey, serverKeyChanged } from '../components/TrustServerKey';
 import { useApp } from '../store/app';
 import { ProtocolTiles } from './DeployLocal';
-import { ALL_PROTOCOLS, DeploymentProtocolPicker, deployProtocols, nodePortCount, useMultiProtocol, PROTOCOL_OPTIONS } from '../components/DeploymentForm';
+import { ALL_PROTOCOLS, DeploymentProtocolPicker, deployProtocols, nodePortCount, useCompactDeployLayout, useMultiProtocol, PROTOCOL_OPTIONS } from '../components/DeploymentForm';
 import { batchFunding, DEFAULT_PARALLEL, MAX_BATCH_ROWS, maxFirstPort, nextPortForHost, overlappingRowIds, parseBatchCsv, PARALLEL_CHOICES, PUBLIC_RPC_BATCH_LIMIT, respacePorts, runHostPool, serverBlocks, TEST_PARALLEL, usesOnlyPublicRpc } from '../lib/batch-pool';
 import { TablePager, usePager } from '../components/TablePager';
 import { InfoTip } from '../components/InfoTip';
@@ -50,7 +51,26 @@ function statusTone(s: RowStatus): { color: string; label: string } {
   }
 }
 
+function BatchSharedSettings({ compact, onClose, children }: { compact: boolean; onClose: () => void; children: ReactNode }) {
+  const panel = (
+    <section id="batch-shared-settings" className={compact ? 'card batch-shared-dialog' : 'card overflow-hidden'}>
+      {compact && (
+        <header className="card-header">
+          <h2 className="card-title">{t('Shared settings')}</h2>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label={t('Close')}>
+            <MIcon name="close" size={16} />
+          </button>
+        </header>
+      )}
+      {children}
+    </section>
+  );
+  return compact ? <ModalLayer label={t('Shared settings')} onClose={onClose}>{panel}</ModalLayer> : panel;
+}
+
 export function DeploySshBatch() {
+  const compact = useCompactDeployLayout();
+  const compactProtocols = useCompactDeployLayout(760);
   const { navigate, pushToast, wallet, settings, nodes } = useApp();
 
   // Shared deploy params.
@@ -70,7 +90,13 @@ export function DeploySshBatch() {
   const pager = usePager(rows.length, 'batch.pageSize');
   const [paste, setPaste] = useState('');
   const [pasteOpen, setPasteOpen] = useState(false);
-  const [paramsOpen, setParamsOpen] = useState(true);
+  const [paramsExpanded, setParamsExpanded] = useState<boolean>();
+  const paramsOpen = paramsExpanded ?? !compact;
+  const paramsToggle = useRef<HTMLButtonElement>(null);
+  const closeParams = () => {
+    setParamsExpanded(false);
+    paramsToggle.current?.focus();
+  };
   const [cliOpen, setCliOpen] = useState(false);
   // How many servers deploy at once. One server still takes one deploy at a time (main refuses a second).
   const [parallel, setParallel] = useState<number>(DEFAULT_PARALLEL);
@@ -364,7 +390,7 @@ export function DeploySshBatch() {
   }, [credsRowId]);
 
   return (
-    <div className="batch-page data-page gap-2 relative">
+    <div className="batch-page data-page data-page-fit gap-2 relative">
       <PageHeader
         title={t('Many cloud servers')}
         subtitle={t('Deploy to up to 1,000 servers in one batch. Several servers deploy at the same time, and it keeps going if you leave this page.')}
@@ -386,15 +412,17 @@ export function DeploySshBatch() {
 
       <div className="batch-toolbar">
         <div className="batch-toolbar-row">
-          <button type="button" className="batch-settings-toggle"
+          <button type="button" className="batch-settings-toggle" ref={paramsToggle}
+            aria-haspopup={compact ? 'dialog' : undefined}
             aria-expanded={paramsOpen} aria-controls={paramsOpen ? 'batch-shared-settings' : undefined}
-            onClick={() => setParamsOpen((open) => !open)}>
+            onClick={() => setParamsExpanded(!paramsOpen)}>
             <span className="batch-settings-mark"><MIcon name="tune" size={18} /></span>
             {t('Shared settings')}
             <MIcon name="expand_more" size={15} className="batch-settings-chevron" />
           </button>
 
-          <button type="button" className="batch-settings-summary" onClick={() => setParamsOpen(true)}
+          <button type="button" className="batch-settings-summary" onClick={() => setParamsExpanded(true)}
+            aria-haspopup={compact ? 'dialog' : undefined}
             title={t('Open shared settings')}>
             <span><small>{t('Protocol')}</small><strong className="row-text" title={protocolNames.join(' + ')}>
               {protocolNames[0]}{protocolNames.length > 1 && ` +${protocolNames.length - 1}`}
@@ -420,41 +448,46 @@ export function DeploySshBatch() {
 
       {/* Collapsible shared params panel */}
       {paramsOpen && (
-        <div id="batch-shared-settings" className="card overflow-hidden">
-          <div className="card-body grid grid-cols-12 gap-2 py-2">
-            <div className="col-span-12">
-              <div className="field-label">{t('Protocol')}</div>
+        <BatchSharedSettings compact={compact} onClose={closeParams}>
+          <div className="card-body batch-shared-body">
+            <div>
+              {/* The multi-protocol picker carries its own "VPN protocols" heading. */}
+              {!multiProtocol && <div className="field-label">{t('Protocol')}</div>}
               {multiProtocol ? (
-                <DeploymentProtocolPicker value={service} onChange={setService} values={services} onChangeValues={setServices} />
+                <DeploymentProtocolPicker compact={compactProtocols} value={service} onChange={setService} values={services} onChangeValues={setServices} />
               ) : (
                 <ProtocolTiles value={service} onChange={setService} />
               )}
             </div>
-            <div className="col-span-4">
-              <div className="field-label">tDVPN / GB</div>
-              <input value={gigabytePrice} onChange={(e) => setGigabytePrice(e.target.value)}
-                type="number" step="0.0001" min="0.000001" className="field-input" aria-invalid={!!pricesError([gigabytePrice])} />
+            <div className="batch-shared-rates">
+              <label>
+                <span className="field-label">tDVPN / GB</span>
+                <input value={gigabytePrice} onChange={(e) => setGigabytePrice(e.target.value)}
+                  type="number" step="0.0001" min="0.000001" className="field-input" aria-invalid={!!pricesError([gigabytePrice])} />
+              </label>
+              <label>
+                <span className="field-label">{t('tDVPN / hour')}</span>
+                <input value={hourlyPrice} onChange={(e) => setHourlyPrice(e.target.value)}
+                  type="number" step="0.0001" min="0.000001" className="field-input" aria-invalid={!!pricesError([hourlyPrice])} />
+              </label>
+              <label>
+                <span className="field-label">{t('Public URL pattern')}</span>
+                <input value={remoteUrlPattern} onChange={(e) => setRemoteUrlPattern(e.target.value)}
+                  placeholder="{host}:{port}" className="field-input mono-inline" />
+              </label>
             </div>
-            <div className="col-span-4">
-              <div className="field-label">{t('tDVPN / hour')}</div>
-              <input value={hourlyPrice} onChange={(e) => setHourlyPrice(e.target.value)}
-                type="number" step="0.0001" min="0.000001" className="field-input" aria-invalid={!!pricesError([hourlyPrice])} />
+            <div className="batch-shared-options">
+              <div className="text-[11px]" style={{ color: 'var(--text-dim)' }}>
+                {priceError && <span className="block" role="alert" style={{ color: 'var(--warn)' }}>{priceError}</span>}
+                {t('Set the SSH key or password per host using the credentials button on each row. Both prices must be greater than 0 (the lease price defaults to the hourly price).')}
+              </div>
+              <label className="flex items-start gap-2 text-[13px]" style={{ color: 'var(--text)', lineHeight: 1.4 }}>
+                <input type="checkbox" checked={rememberLogin} onChange={(e) => setRememberLogin(e.target.checked)} className="mt-0.5" />
+                <span>{t('Remember login on this computer')}</span>
+              </label>
             </div>
-            <div className="col-span-4">
-              <div className="field-label">{t('Public URL pattern')}</div>
-              <input value={remoteUrlPattern} onChange={(e) => setRemoteUrlPattern(e.target.value)}
-                placeholder="{host}:{port}" className="field-input mono-inline" />
-            </div>
-            <div className="col-span-12 text-[11px]" style={{ color: 'var(--text-dim)' }}>
-              {priceError && <span className="block" role="alert" style={{ color: 'var(--warn)' }}>{priceError}</span>}
-              {t('Set the SSH key or password per host using the credentials button on each row. Both prices must be greater than 0 (the lease price defaults to the hourly price).')}
-            </div>
-            <label className="col-span-12 flex items-start gap-2 text-[13px]" style={{ color: 'var(--text)', lineHeight: 1.4 }}>
-              <input type="checkbox" checked={rememberLogin} onChange={(e) => setRememberLogin(e.target.checked)} className="mt-0.5" />
-              <span>{t('Remember login on this computer')}</span>
-            </label>
           </div>
-        </div>
+        </BatchSharedSettings>
       )}
 
       {/* CSV paste import */}
@@ -601,16 +634,6 @@ export function DeploySshBatch() {
               </div>
             );
           })}
-          <div className="px-2 py-2 flex justify-center">
-            <button
-              className="btn btn-secondary btn-sm"
-              onClick={addRow}
-              disabled={running || rows.length >= MAX_BATCH_ROWS}
-              title={t('Append another host row')}
-            >
-              <MIcon name="add" size={14} />{' '}{t('Add host')}
-            </button>
-          </div>
         </div>
         {/* Up to 1,000 rows: page them like My Nodes, so only one page of inputs is on screen. */}
         <TablePager pager={pager} />
@@ -646,7 +669,8 @@ export function DeploySshBatch() {
         className="flex items-center justify-between gap-2 px-2 py-2 rounded-md"
         style={{ background: 'var(--bg-input)', border: '1px solid var(--border)' }}
       >
-        <button className="btn btn-secondary btn-sm" onClick={addRow} disabled={running || rows.length >= MAX_BATCH_ROWS}>
+        <button className="btn btn-secondary btn-sm" onClick={addRow} disabled={running || rows.length >= MAX_BATCH_ROWS}
+          title={t('Append another host row')}>
           <MIcon name="add" size={14} />{' '}{t('Add host')}
         </button>
         <div className="flex items-center gap-2">

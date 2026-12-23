@@ -267,6 +267,7 @@ function DockerOff({
 }) {
   const navigate = useApp((state) => state.navigate);
   const customSocket = useApp((state) => Boolean(state.settings?.dockerSocket?.trim()));
+  const nodesKnown = useApp((state) => Boolean(state.wallet?.address) && state.nodesRead && !state.nodesReadFailed);
   const recovery = dockerRecovery(overview, customSocket);
   const [launch, setLaunch] = useState<'idle' | 'requesting' | 'waiting' | 'slow' | 'failed'>('idle');
   const [launchError, setLaunchError] = useState('');
@@ -304,6 +305,12 @@ function DockerOff({
     body = t('Open Docker Desktop from your applications, or try starting it again here.');
   }
   const details = launchStatus === 'failed' ? launchError : overview?.error;
+  const localNodesTitle = rich('Local nodes <0/>', undefined, [<span className="docker-count">{nodes.length}</span>]);
+  const myNodes = (
+    <button className="btn btn-ghost btn-sm" onClick={() => navigate({ name: 'nodes' })}>
+      {t('My Nodes')}{' '}<MIcon name="arrow_forward" size={14} />
+    </button>
+  );
   return (
     <>
       <section className="card docker-hero sy-in">
@@ -350,14 +357,12 @@ function DockerOff({
         )}
       </section>
 
-      <section className="card docker-nodes data-panel">
-        <header>
-          <h2>{rich('Local nodes <0/>', undefined, [<span className="docker-count">{nodes.length}</span>])}</h2>
-          <button className="btn btn-ghost btn-sm" onClick={() => navigate({ name: 'nodes' })}>
-            {t('My Nodes')}{' '}<MIcon name="arrow_forward" size={14} />
-          </button>
-        </header>
-        {nodes.length ? (
+      {nodesKnown && (nodes.length ? (
+        <section className="card docker-nodes">
+          <header>
+            <h2>{localNodesTitle}</h2>
+            {myNodes}
+          </header>
           <ul>
             {nodes.map((node) => (
               <li key={node.id}>
@@ -376,12 +381,15 @@ function DockerOff({
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="docker-empty">{t('No nodes deployed on this computer.')}</p>
-        )}
-      </section>
-
-
+        </section>
+      ) : (
+        <section className="card empty-state docker-nodes-empty">
+          <MIcon name="dns" size={28} />
+          <h2 className="empty-state-title">{localNodesTitle}</h2>
+          <p className="empty-state-body">{t('This wallet has no local nodes.')}</p>
+          {myNodes}
+        </section>
+      ))}
     </>
   );
 }

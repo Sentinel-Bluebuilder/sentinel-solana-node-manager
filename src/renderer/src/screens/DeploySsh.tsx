@@ -8,7 +8,7 @@ import { MIcon } from '../components/MIcon';
 import { TrustServerKey, serverKeyChanged } from '../components/TrustServerKey';
 import { emptySecret, secretEntered, secretFields, SshSecret } from '../components/SshSecret';
 import { useApp } from '../store/app';
-import { ALL_PROTOCOLS, CheckRow, DeploymentCapacity, DeploymentPricing, DeploymentProtocolPicker, deployProtocols, nodePortCount, useMultiProtocol } from '../components/DeploymentForm';
+import { ALL_PROTOCOLS, CheckRow, DeploymentCapacity, DeploymentPricing, DeploymentProtocolPicker, deployProtocols, nodePortCount, useCompactDeployLayout, useMultiProtocol } from '../components/DeploymentForm';
 import type {
   SSHCredentials,
   SSHTestResult,
@@ -18,6 +18,7 @@ import { rich, t } from '../i18n';
 import { singleServerPort } from '../lib/batch-pool';
 
 export function DeploySsh() {
+  const compact = useCompactDeployLayout();
   const { navigate, pushToast, wallet, nodes } = useApp();
   const [form, setForm] = useState<SSHCredentials>({
     host: '',
@@ -185,7 +186,7 @@ export function DeploySsh() {
         <section className="card dl-card dl-work-form dl-ssh-form">
           <div className="dl-body">
             <fieldset className="dl-ssh-controls" aria-label={t('SSH deployment')} disabled={busy}>
-              <DeploymentProtocolPicker value={service} onChange={setService} {...(multiProtocol ? { values: services, onChangeValues: setServices } : {})} />
+              <DeploymentProtocolPicker compact={compact} value={service} onChange={setService} {...(multiProtocol ? { values: services, onChangeValues: setServices } : {})} />
               <hr className="dl-form-divider" />
               <fieldset className="dl-connection-fields" aria-label={t('SSH connection')}>
                 <div className="dl-ssh-fields">
@@ -234,7 +235,7 @@ export function DeploySsh() {
               <NodeKeyChoice value={nodeKey} onChange={setNodeKey} disabled={busy} />
 
               <hr className="dl-form-divider" />
-              <details className="dl-more" open>
+              <details className="dl-more" open={!compact}>
                 <summary><MIcon name="tune" size={18} />{t('More settings')}<MIcon name="expand_more" size={18} className="dl-chevron" /></summary>
                 <div className="dl-more-body">
                   <label><span className="field-label">{rich('Public host or IP <0>(optional)</0>', undefined, [<span className="dl-hint" />])}</span>
