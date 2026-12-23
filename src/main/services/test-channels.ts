@@ -16,7 +16,7 @@ import { addEvent } from './events';
 import { log } from './logger';
 
 /**
- * Close the voucher channels that "Test node" opened and return their
+ * Close the voucher and stream channels that "Test node" opened and return their
  * unspent escrow to the app wallet.
  *
  *   open (0)     → start_close_channel (starts the 7200 s grace that lets the
@@ -24,6 +24,7 @@ import { log } from './logger';
  *   closing (1)  → once closeStartedAt + grace has passed: close_channel, which
  *                  credits escrow − redeemed to the wallet's User balance
  *   finally      → withdraw_user_balance to the wallet's token account
+ *   stream       → close_channel at once (settles the time used; no grace)
  *
  * Only channels recorded in store.testChannels are touched — never anything
  * else the same wallet may own. The User balance is withdrawn only when this
@@ -214,8 +215,11 @@ async function sweepNow(opts: { dryRun?: boolean }, owner: string): Promise<Swee
           out.pending.push({ channel: t.channel, maturesAt: chainSecondsAsLocal(now + params.channelCloseGraceSeconds, offset) });
           keep.push(dryRun ? t : { ...t, closeMaturesAt: chainSecondsAsLocal(now + params.channelCloseGraceSeconds, offset) });
           if (!dryRun) await gap();
-        } else if (v.status === 1) {
-          const ready = v.closeStartedAt + params.channelCloseGraceSeconds;
+        } else if (v.status === 1 || (v.status === 0 && v.mode === 1)) {
+          // A stream channel (nodes.test --mode stream, F2) has no grace: close_channel settles the time used and
+          // returns the rest at once; start_close_channel refuses it (ModeNotVoucher). Before this it was kept open
+          // for ever (chaos30 51137128221: 0.2 tDVPN held per per-hour test).
+          const ready = v.mode === 1 ? now : v.closeStartedAt + params.channelCloseGraceSeconds;
           if (now < ready) {
             out.pending.push({ channel: t.channel, maturesAt: chainSecondsAsLocal(ready, offset) });
             keep.push({ ...t, closeMaturesAt: chainSecondsAsLocal(ready, offset) });

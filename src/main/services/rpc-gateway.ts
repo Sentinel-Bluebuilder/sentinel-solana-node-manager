@@ -35,6 +35,21 @@ interface CallClock {
 }
 const clockOf = new AsyncLocalStorage<CallClock>();
 
+// ─── Clock ───
+// Never goes back: a computer clock set back 1 h left a resting server resting for that hour, and stretched every
+// deadline by it (same as A16-3 in cli-registry). Date.now-based so the tests' fake Date still drives it; a step back
+// is absorbed into `clockShift`, a step forward only shortens waits.
+let clockLast = Date.now();
+let clockShift = 0;
+export function clockNow(): number {
+  const t = Date.now();
+  if (t < clockLast) clockShift += clockLast - t;
+  clockLast = t;
+  return t + clockShift;
+}
+/** A clockNow() time as wall-clock time, for what the window shows. */
+const wallOf = (t: number): number => t - clockShift;
+
 /** Reject after `ms` of work and cancel the request. Time spent waiting for a free slot does not count. */
 export function withDeadline<T>(op: () => Promise<T>, ms: number, error: () => Error): Promise<T> {
   const abort = new AbortController();
@@ -44,7 +59,7 @@ export function withDeadline<T>(op: () => Promise<T>, ms: number, error: () => E
     let timer: NodeJS.Timeout | undefined;
     let waiting = 0;
     const arm = (): void => {
-      since = Date.now();
+      since = clockNow();
       timer = setTimeout(() => {
         reject(error());
         abort.abort();
@@ -56,7 +71,7 @@ export function withDeadline<T>(op: () => Promise<T>, ms: number, error: () => E
       pause: () => {
         if (waiting++ === 0) {
           stop();
-          left -= Date.now() - since;
+          left -= clockNow() - since;
         }
       },
       resume: () => {
@@ -138,12 +153,12 @@ function limitsFor(host: string): Limits {
 
 class Bucket {
   private tokens: number;
-  private at = Date.now();
+  private at = clockNow();
   constructor(private perSecond: number, private burst: number) {
     this.tokens = burst;
   }
   private fill(factor: number): void {
-    const now = Date.now();
+    const now = clockNow();
     this.tokens = Math.min(this.burst, this.tokens + (Math.max(0, now - this.at) / 1000) * this.perSecond * factor);
     this.at = now;
   }
@@ -167,7 +182,7 @@ class Bucket {
   /** One call after `ms`, then the normal pace: nothing is saved up meanwhile. */
   hold(ms: number): void {
     this.tokens = Math.min(this.tokens, 0.999 - (ms / 1000) * this.perSecond);
-    this.at = Date.now();
+    this.at = clockNow();
   }
 }
 
@@ -243,7 +258,7 @@ class Server {
   private strikes = 0;
   /** 1 = full speed; halved at every refusal, back up slowly. */
   private factor = 1;
-  private factorAt = Date.now();
+  private factorAt = clockNow();
   /** The speed it refused a while ago is not tried again soon: 1 = nothing known. */
   private ceiling = 1;
   private ceilingUntil = 0;
@@ -270,12 +285,12 @@ class Server {
     this.methods.clear();
   }
 
-  resting(now = Date.now()): boolean {
+  resting(now = clockNow()): boolean {
     return this.restUntil > now;
   }
 
   rest(kind: 'busy' | 'credits' | 'down' | 'behind', ms: number, why: string): void {
-    const until = Date.now() + ms;
+    const until = clockNow() + ms;
     if (until <= this.restUntil) return;
     this.restUntil = until;
     this.restKind = kind;
@@ -326,7 +341,7 @@ class Server {
   }
 
   private pause(method: string, ms: number): void {
-    this.paused.set(method, Math.max(this.paused.get(method) ?? 0, Date.now() + ms));
+    this.paused.set(method, Math.max(this.paused.get(method) ?? 0, clockNow() + ms));
     this.bucket(method)?.hold(ms);
   }
 
@@ -334,7 +349,7 @@ class Server {
   private waitFor(w: Waiter): number {
     if (this.inFlight >= (w.lane === 'background' ? IN_FLIGHT_BACKGROUND : w.lane === 'user' ? IN_FLIGHT_MAX : IN_FLIGHT_MAX + 4)) return Infinity;
     // Longer than any rest: this computer's clock was set back since, so the rest is over.
-    const left = (until: number): number => (until - Date.now() > REST_BUSY_MAX_MS ? 0 : Math.max(0, until - Date.now()));
+    const left = (until: number): number => (until - clockNow() > REST_BUSY_MAX_MS ? 0 : Math.max(0, until - clockNow()));
     const busy = this.restKind === 'busy' ? left(this.restUntil) : 0;
     const paused = left(this.paused.get(w.method) ?? 0);
     return Math.max(busy, paused, this.total.wait(this.factor), this.bucket(w.method)?.wait(this.factor) ?? 0);
@@ -343,16 +358,16 @@ class Server {
   private pump(): void {
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.factor < 1 && Date.now() - this.factorAt > 20_000) {
-      this.factor = Math.min(Date.now() < this.ceilingUntil ? this.ceiling : 1, this.factor * 1.25);
-      this.factorAt = Date.now();
+    if (this.factor < 1 && clockNow() - this.factorAt > 20_000) {
+      this.factor = Math.min(clockNow() < this.ceilingUntil ? this.ceiling : 1, this.factor * 1.25);
+      this.factorAt = clockNow();
     }
     let next = Infinity;
     for (const lane of LANES) {
       const queue = this.queues[lane];
       for (let i = 0; i < queue.length; ) {
         const w = queue[i];
-        if (lane === 'background' && Date.now() - w.since > BACKGROUND_WAIT_MAX_MS) {
+        if (lane === 'background' && clockNow() - w.since > BACKGROUND_WAIT_MAX_MS) {
           queue.splice(i, 1);
           w.fail(new RpcServerError(`Skipped: too many calls to ${this.host} are waiting.`, 'skipped'));
           continue;
@@ -378,7 +393,7 @@ class Server {
 
   private slot(method: string, lane: RpcLane, signal?: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
-      const w: Waiter = { method, lane, since: Date.now(), go: resolve, fail: reject };
+      const w: Waiter = { method, lane, since: clockNow(), go: resolve, fail: reject };
       signal?.addEventListener('abort', () => {
         const i = this.queues[lane].indexOf(w);
         if (i >= 0) {
@@ -405,7 +420,7 @@ class Server {
     } finally {
       clock?.resume();
     }
-    const started = Date.now();
+    const started = clockNow();
     this.count(method, 'calls', lane);
     try {
       const { agent: _unused, ...rest } = init as RequestInit & { agent?: unknown };
@@ -426,7 +441,7 @@ class Server {
     this.count(method, 'failed');
     this.strikes += 1;
     // One miss is noise when the server answered just before.
-    if (this.strikes === 1 && Date.now() - this.lastOkAt < 60_000) return;
+    if (this.strikes === 1 && clockNow() - this.lastOkAt < 60_000) return;
     this.rest('down', jitter(Math.min(REST_DOWN_MAX_MS, REST_DOWN_MS * 2 ** Math.max(0, this.strikes - 2))), why);
   }
 
@@ -446,9 +461,9 @@ class Server {
       throw new RpcServerError(`429 Too Many Requests: ${this.host} asked for fewer calls.`, 'busy');
     }
     this.ceiling = Math.max(0.2, this.factor * 0.7);
-    this.ceilingUntil = Date.now() + REFUSED_PACE_MS;
+    this.ceilingUntil = clockNow() + REFUSED_PACE_MS;
     this.factor = Math.max(0.2, this.factor / 2);
-    this.factorAt = Date.now();
+    this.factorAt = clockNow();
     this.rest('busy', Math.min(REST_BUSY_MAX_MS, jitter(retryAfterMs(retryAfter) ?? 2_000)), 'it asked for fewer calls');
     throw new RpcServerError(`429 Too Many Requests: ${this.host} asked for fewer calls.`, 'busy');
   }
@@ -472,8 +487,8 @@ class Server {
         this.restKind = undefined;
         this.restReason = undefined;
       }
-      this.lastOkAt = Date.now();
-      this.lastLatencyMs = Date.now() - started;
+      this.lastOkAt = clockNow();
+      this.lastLatencyMs = clockNow() - started;
       if (error && BEHIND_CODES.includes(error.code)) {
         // It works, it only trails the network: not a failure, and over in a moment.
         this.rest('behind', REST_BEHIND_MS, 'it is a moment behind the network');
@@ -497,7 +512,7 @@ class Server {
 }
 
 /** `Retry-After` as milliseconds: a number of seconds or a date. */
-export function retryAfterMs(value: string | null, now = Date.now()): number | undefined {
+export function retryAfterMs(value: string | null, now = Date.now() /* wall: an HTTP date */): number | undefined {
   if (!value) return undefined;
   const seconds = Number(value);
   if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
@@ -528,7 +543,7 @@ export const anyServerReady = (): boolean => [...servers.values()].some((s) => !
 /** Usable servers in the given order, then the resting ones, the soonest back first. */
 export function byReadiness(urls: readonly string[]): Server[] {
   const all = urls.map(serverFor);
-  const now = Date.now();
+  const now = clockNow();
   return [...all.filter((s) => !s.resting(now)), ...all.filter((s) => s.resting(now)).sort((a, b) => a.restUntil - b.restUntil)];
 }
 
@@ -568,8 +583,8 @@ export function rpcUsage(urls?: readonly string[]): RpcUsage {
     servers: list.map((s) => ({
       ...(s.day.day === today() ? s.day : emptyDay()),
       host: s.host,
-      ...(s.resting() ? { resting: { until: s.restUntil, kind: s.restKind ?? 'down', why: s.restReason ?? '' } } : {}),
-      lastOkAt: s.lastOkAt || undefined,
+      ...(s.resting() ? { resting: { until: wallOf(s.restUntil), kind: s.restKind ?? 'down', why: s.restReason ?? '' } } : {}),
+      lastOkAt: s.lastOkAt ? wallOf(s.lastOkAt) : undefined,
       latencyMs: s.lastLatencyMs,
     })),
   };

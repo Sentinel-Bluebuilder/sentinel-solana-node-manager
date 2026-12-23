@@ -6,6 +6,7 @@ import { log } from './logger';
 import { rememberHostKey, knownHostKey } from './host-keys';
 import { withTimeout } from './host-liveness';
 import { SSH_CONNECT_ATTEMPTS, sshConnectError, sshConnectRetryable } from './validate';
+import { STILL_UPDATING } from './relay-scripts';
 
 /**
  * SSH helpers used by the remote deploy pipeline and remote node control.
@@ -379,12 +380,6 @@ export async function uploadBuffer(
   await uploadBytes(client, remotePath, content, mode);
 }
 
-export async function mkdirRemote(client: Client, dir: string): Promise<void> {
-  const cmd = shellQuote(['mkdir', '-p', dir]);
-  const { code, stderr } = await runRemote(client, cmd);
-  if (code !== 0) throw new Error(`mkdir -p ${dir} failed: ${stderr.trim()}`);
-}
-
 /**
  * POSIX single-quote each argument for a remote bash/sh command line.
  *
@@ -471,7 +466,25 @@ export async function runAsRoot(client: Client, script: string, timeoutMs: numbe
   if (/sudo: .*password/i.test(r.stderr)) throw noSudoError();
   if (r.code !== 0) {
     log.warn('server command failed', { code: r.code, err: r.stderr.slice(-800) });
-    throw new Error(`The server refused a step: ${(r.stderr || r.stdout).trim().split('\n').pop()?.slice(0, 200) || `code ${r.code}`}`);
+    throw new Error(serverStepMessage(`${r.stdout}\n${r.stderr}`, r.code));
   }
   return r.stdout;
+}
+
+/** Lines the app's own root scripts print for the person (relay-scripts.ts); anything else on stderr is a tool's. */
+const OWN_LINES: readonly string[] = [STILL_UPDATING.message];
+
+/**
+ * P1-1: a failed root step (relay, opening ports, reading the network) in words. It used to show the last line of
+ * stderr as it came: apt's or nft's own text ("E: Unable to locate package wireguard-tools"). The server's output is
+ * in the log (runAsRoot); the person reads the cause and what to do.
+ */
+export function serverStepMessage(output: string, exit: number): string {
+  // Named `code` for the catalogue: the window's languages already translate "The server refused a step: {code}".
+  const code = output.trim().split('\n').pop()?.trim() ?? '';
+  if (OWN_LINES.includes(code)) return `The server refused a step: ${code}`;
+  if (/No space left on device|ENOSPC|have enough free space/i.test(output)) return 'The server is out of disk space. Free some space on it (old Docker images, logs), then try again.';
+  if (/Read-only file system/i.test(output)) return 'The disk on the server is read-only, so nothing can be written there. Fix the server\'s disk (it may need a check and a reboot), then try again.';
+  if (/Temporary failure resolving|Could not resolve host|Name or service not known/i.test(output)) return 'The server cannot look up internet addresses (DNS). Fix the server\'s DNS settings, then try again.';
+  return `A step on the server failed (exit code ${exit}). The server's own words are in the app's log. Check the server's disk, network and packages, then try again.`;
 }

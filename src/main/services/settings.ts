@@ -28,11 +28,11 @@ function file() {
 }
 
 /**
- * Patched sentinel-solana `upstream/` tree — the node image build context
- * (docker/dvpnd.Dockerfile). Devnet test setup on this machine.
+ * The node software's source tree, the node image build context (docker/dvpnd.Dockerfile), for building from
+ * source; set it in Settings.
  */
 function defaultUpstreamDir(): string {
-  return path.join(app.getPath('home'), 'Desktop', 'sentinel-solana', 'upstream');
+  return path.join(app.getPath('home'), 'sentinel-dvpnd', 'upstream');
 }
 
 function defaults(): AppSettings {

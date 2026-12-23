@@ -8,7 +8,7 @@ import {
 import { DEVNET_GENESIS_HASH } from './chain';
 import { getSettings } from './settings';
 import { log } from './logger';
-import { anyServerReady, byReadiness, currentLane, forgetServers, inLane, noteLanded, outsideDeadline, RpcServerError, serverFor, setMaxPerSecond, useServers, withDeadline } from './rpc-gateway';
+import { anyServerReady, byReadiness, currentLane, forgetServers, inLane, noteLanded, outsideDeadline, RpcServerError, serverFor, setMaxPerSecond, useServers, withDeadline, clockNow } from './rpc-gateway';
 import { rpcHostOf, rpcIsLocalOnly } from './validate';
 import { rpcIsThisComputer } from '../../shared/rpc-url';
 import type { ChainHealth } from '../../shared/types';
@@ -109,7 +109,7 @@ const checks = new Map<string, Promise<string | undefined>>();
  * so it is asked once; `fresh` adds one small call unless the server answered within the last minute.
  */
 function problemOf(server: Server, fresh: boolean): Promise<string | undefined> {
-  if (server.genesis === DEVNET_GENESIS_HASH && (!fresh || Date.now() - server.lastOkAt < PROVEN_MS)) return Promise.resolve(undefined);
+  if (server.genesis === DEVNET_GENESIS_HASH && (!fresh || clockNow() - server.lastOkAt < PROVEN_MS)) return Promise.resolve(undefined);
   let check = checks.get(server.url);
   if (!check) {
     check = probe(server).finally(() => checks.delete(server.url));
