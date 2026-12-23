@@ -248,7 +248,7 @@ export async function readProgramParams(): Promise<ProgramParams> {
 
 // ─── Subscriptions: leases, plans, subscribers, providers ───
 // A provider puts a node into its plans and pays for it through one lease per node. Sizes are the deployed
-// ones (Desktop/sentinel-solana/docs/14-DEVNET-LAYOUT-COMPAT.md): a lease has a voucher signer the source lacks.
+// ones (the protocol's devnet layout notes): a lease has a voucher signer the source lacks.
 
 const LEASE_SIZE = 331;
 const PLAN_SIZE = 155;

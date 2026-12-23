@@ -194,7 +194,8 @@ async function readWalletNode<T>(id: unknown, read: (nodeId: string) => T | Prom
 type Bucket = { tokens: number; last: number };
 const RATE_BUCKETS = new Map<string, Bucket>();
 function rateOk(key: string, capacity: number, refillPerSec: number): boolean {
-  const now = Date.now();
+  // Monotonic time: a clock set back would refuse every paced button for as long as it went back (A16-3).
+  const now = performance.now();
   const b = RATE_BUCKETS.get(key) ?? { tokens: capacity, last: now };
   const elapsed = (now - b.last) / 1000;
   b.tokens = Math.min(capacity, b.tokens + elapsed * refillPerSec);

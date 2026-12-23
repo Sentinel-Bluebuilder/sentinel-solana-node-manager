@@ -3,7 +3,9 @@ productName: Sentinel Node Manager Solana
 # One name pattern for every installer: Sentinel-Node-Manager-0.3.0-win-x64.exe, -mac-arm64.dmg, -linux-x64.deb …
 artifactName: Sentinel-Node-Manager-${version}-${os}-${arch}.${ext}
 
-# No publish channel: auto-update is disabled (see src/main/services/updater.ts).
+# No publish channel: auto-update is disabled (see src/main/services/updater.ts). Without this line electron-builder reads
+# the repository from package.json and adds app-update.yml and package-type to the app after the files are listed.
+publish: null
 directories:
   buildResources: build
   output: release
