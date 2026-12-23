@@ -39,6 +39,8 @@ module.exports = async function stableMtimes(ctx) {
   if (!ctx || typeof ctx.file !== 'string') return;
   const t = fixedTime();
   if (t === null) return;
+  // The packagers write times of their own (fpm dates the deb's changelog.gz): they read this variable, inherited.
+  process.env.SOURCE_DATE_EPOCH = String(t);
   for (const p of packed) {
     // A finished arch's folder can be gone (a test, or a cleaned output dir); only pin what is there.
     if ((ctx.arch == null || p.arch === ctx.arch) && existsSync(p.dir)) pin(p.dir, t);

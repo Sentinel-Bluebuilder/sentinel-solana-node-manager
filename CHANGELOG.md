@@ -1,6 +1,6 @@
 # Changelog
 
-History of the Cosmos-era app lives in `Desktop/node-deployer-experimental`.
+History of the Cosmos-era app lives in `sentinel-official/node-deployer-experimental`.
 
 ## 0.3.3 — Reconnect servers fixes
 

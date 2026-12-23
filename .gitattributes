@@ -5,3 +5,7 @@
 *.icns binary
 *.ttf binary
 *.woff2 binary
+
+# Internal only: never in an exported (public) copy.
+tests/e2e/ui-sweep/run.mjs export-ignore
+tools/sync-public-tests.sh export-ignore

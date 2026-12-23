@@ -1512,6 +1512,7 @@ Usage: `nodes.test <nodeId> [--client here] [--service v2ray]`
 | `--client` | no | `host` (on the node's machine, default) or `here` (this computer: for a node on a server, a true test from outside) |
 | `--hns-probe` | no | Also look up a Handshake name and a normal name. Always done when Handshake is on |
 | `--service` | no | Which protocol to test. Default: the primary |
+| `--mode` | no | How the test pays the node: `voucher` (per GB, default) or `stream` (per hour) |
 
 Returns `ok`, `nodeId`, `serviceType`, `channel?`, `sessionId?`, `downloadedBytes?`, `clientBytes?`, `revenueBefore?` and `revenueAfter?` (base units), `hnsDns?`, `icannDns?`, `durationMs`,
 `steps`, `error?`, `clientLog?`, `clientOn?`, `directReach?`. `unsupported` means this machine cannot run that client. `blockedUpstream` means a firewall outside the

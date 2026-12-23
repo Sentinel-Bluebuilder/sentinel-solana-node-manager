@@ -1,5 +1,7 @@
 # GitHub Verify
 
+The rules this page follows, for any project: `docs/GITHUB-PROVABILITY-STANDARD.md`.
+
 The page answers one question: is this app the one whose source is public? Code: `src/shared/github-verify.ts`
 (judgement), `src/main/services/github-verify.ts` (GitHub and installed files), `src/main/services/attestation.ts`
 (signatures), `src/renderer/src/screens/GitHubVerify.tsx` (page). Commands: `verify.status`, `verify.run` (`docs/CLI.md`).
@@ -27,13 +29,23 @@ Licences (what is open, packages), Standards, Check it yourself (commands).
 
 What "this computer" compares: every file and shortcut (by its target) in the program folder (macOS: `Contents`).
 Extra files count when they can run (programs with or without an extension, scripts). Allowed extras: the Windows
-uninstaller and `resources/elevate.exe`, both written by the installer. In an AppImage only `resources/` must hold
+uninstaller and `resources/elevate.exe`, both written by the installer, and on Linux `resources/apparmor-profile`, which
+only deb and rpm carry. The list leaves these out. In an AppImage only `resources/` must hold
 nothing extra, because AppImage adds start files of its own. Changed and missing files count everywhere.
 
 ## Release pipeline (`.github/workflows/release.yml`)
-Build on GitHub with read-only rights and list the installed files (`tools/release-files.mjs`). One separate job then adds
+Build on GitHub with read-only rights and list the installed files (`tools/release-files.mjs`). The app folder is listed
+twice: before code signing (`UNSIGNED-*.json`) and as people get it (`FILES-*.json`), because a code signature carries its
+time and always differs. The `again` job builds the commit on another machine; only when every unsigned file is equal does
+`tools/compare-builds.mjs` write `REPRODUCED-*.json`, else the release stops. One separate job then adds
 an SPDX list and `SHA256SUMS`, signs everything with `actions/attest` and makes a draft. A person publishes the draft.
-Switch on immutable releases first: they lock files and tag at that moment.
+Switch on immutable releases first: they lock files and tag at that moment. All steps: `docs/RELEASE-100-PERCENT.md`.
+
+## Two standards rows that need more than the five links
+- **Reproducible Builds:** `REPRODUCED-*.json` and `UNSIGNED-*.json` are both in the signed statement and name this release,
+  every file was equal, and the released files differ from the unsigned ones only where code signing writes.
+- **Code signing:** Windows says `Valid` for the running program; macOS has a Developer ID that passes `codesign` and
+  `spctl` (ad-hoc never counts). Linux checks no certificate, so there the signature of the release workflow is the answer.
 
 ## Adopted
 | Standard | Use |
@@ -50,8 +62,8 @@ reason for each failure and `original-fs` for `app.asar` (tuff), sign then draft
 
 ## Not adopted
 - **Score badges (OpenSSF Scorecard, Best Practices):** a badge gets read instead of the proof. F-Droid warns of the same.
-- **"Reproducible" as a claim:** not until `tools/verify-build.mjs` passes against a release built by GitHub. Tested so far
-  (2026-12-15, Windows): two builds of the same tree are byte-identical; against a packaged app.asar all 12,072 package files
+- **"Reproducible" as a claim of our own:** the row reads only the signed result of the second machine. `tools/verify-build.mjs`
+  is for people who build it themselves. Tested (2026-12-15, Windows): two builds of the same tree are byte-identical; against a packaged app.asar all 12,072 package files
   match (packages are compared by their path inside the package, because electron-builder moves nested copies up), and one
   changed or extra program file fails the run.
 - **REUSE headers, CycloneDX:** the licence file and SPDX already cover this here.
@@ -65,5 +77,7 @@ reason for each failure and `original-fs` for `app.asar` (tuff), sign then draft
 
 ## Open
 - v0.3.3 and older have no statement: their Windows and Linux files were not built by the workflow. It cannot be added later.
-- The new workflow has not run yet. Full green needs the first release made by it.
-- The source commit of node image 0.3.11 is not public. Installers are not code-signed and commits are not signed.
+- The workflow ran in a test repository (2026-12-23): all five links held in installed apps. The product's own first release made
+  by it is still to come.
+- The source commit of node image 0.3.11 is not public. Installers carry no real
+  certificate yet. Commits in the public repository are not signed yet: upload with `tools/publish-public.mjs`.
