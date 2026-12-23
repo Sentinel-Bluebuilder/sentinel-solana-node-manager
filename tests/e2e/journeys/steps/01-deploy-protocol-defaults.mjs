@@ -106,11 +106,10 @@ export async function run(t, ctx) {
   expectDefaults(await picker(t, 'Deploy via SSH'), 'Deploy via SSH');
   await t.check('ssh protocols default', { keep: true });
 
-  // Batch. A message box over the header is closed first, as a user would (it covers the header buttons).
-  while (await t.page.js(`!!document.querySelector('.toast button[aria-label="Dismiss"]')`)) {
-    await t.click('Dismiss', { within: '.toast', sel: 'button' });
-  }
   await t.click('Batch', { sel: 'button' });
+  if (await t.page.js(`document.querySelector('.batch-settings-toggle')?.getAttribute('aria-expanded') === 'false'`)) {
+    await t.click('Shared settings', { sel: '.batch-settings-toggle' });
+  }
   await t.until(`!!document.querySelector('#batch-shared-settings fieldset.dl-protocols')`, 'batch settings', 15000);
   expectDefaults(await picker(t, 'Batch'), 'Batch');
   await t.check('batch protocols default', { keep: true });
@@ -122,6 +121,9 @@ export async function run(t, ctx) {
   // Batch keeps the server logins by default too (a restart lost them before).
   const remember = await t.page.js(`[...document.querySelectorAll('#batch-shared-settings label')].find((l) => l.textContent.includes('Remember login on this computer'))?.querySelector('input')?.checked ?? null`);
   if (remember !== true) throw new Error('batch: "Remember login on this computer" must be there and ticked, got ' + remember);
+  if (await t.page.js(`!!document.querySelector('.batch-shared-dialog')`)) {
+    await t.click('Close', { within: '.batch-shared-dialog', sel: 'button' });
+  }
   // All six take 11 ports: two rows on one server must not overlap.
   await t.page.js(`(() => { const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
     for (const i of [...document.querySelectorAll('input[placeholder="1.2.3.4"]')].slice(0, 2)) {

@@ -3,12 +3,13 @@
 // errors. When that port is done, a driver-port.mjs with these method names replaces this file.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const PROJECT = path.resolve(HERE, '../../..');
-export const RIG = path.resolve(process.env.SWEEP_RIG ?? 'C:/Users/Connect/Documents/nm-ui-sweep/rig');
+export const RIG = path.resolve(process.env.SWEEP_RIG ?? path.join(os.homedir(), 'nm-ui-sweep', 'rig'));
 const PORT = Number(process.env.SWEEP_PORT ?? 24610);
 const ELECTRON = path.join(PROJECT, 'node_modules/electron/dist', { win32: 'electron.exe', darwin: 'Electron.app/Contents/MacOS/Electron' }[process.platform] ?? 'electron');
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

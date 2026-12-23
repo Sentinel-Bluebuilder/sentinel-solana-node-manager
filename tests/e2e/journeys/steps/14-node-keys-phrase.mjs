@@ -99,8 +99,8 @@ export async function run(t, ctx) {
   // Wallet → Show recovery phrase: the same words.
   await t.click('Wallet', { sel: '.nav-item' });
   await t.until(`[...document.querySelectorAll('main button')].some((b) => b.textContent.trim().endsWith('Show recovery phrase'))`, '"Show recovery phrase" on the Wallet page', 20000);
-  // A restored phrase was typed in full: it counts as a checked copy (wallet.ts restore), so no reminder, no word check.
-  if (await t.page.js(`!!document.querySelector('.wl-unchecked')`)) throw new Error('a restored phrase must not ask to check the copy');
+  // The Wallet page shows no reminder to check the phrase (removed, owner 2026-12-23).
+  if (await t.page.js(`[...document.querySelectorAll('main')].some((m) => m.textContent.includes('Check that you saved your recovery phrase'))`)) throw new Error('the Wallet page must not show the recovery phrase reminder');
   await t.click('Show recovery phrase', { within: 'main', sel: 'button' });
   await t.until(`!!document.querySelector('.ws-phrase-body')`, 'the recovery phrase dialog', 10000);
   await t.check('wallet phrase warning', { keep: true });
