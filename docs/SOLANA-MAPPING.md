@@ -1,6 +1,6 @@
 # Cosmos → Solana function map
 
-How every function of the Cosmos node-hosting app (Desktop/node-deployer-experimental) maps to the Sentinel Solana program on devnet. Kept current with the code.
+How every function of the Cosmos node-hosting app (sentinel-official/node-deployer-experimental) maps to the Sentinel Solana program on devnet. Kept current with the code.
 
 ## Core design
 - **Program instructions + program reads → `dvpnctl`** (patched, every node instruction proven on

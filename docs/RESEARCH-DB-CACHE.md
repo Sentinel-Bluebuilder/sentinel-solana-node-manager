@@ -1,7 +1,7 @@
 # Database and cache practice, read at the source (2026-12-22)
 
 What other production code does with SQLite and with caches, compared with this app, and what we do about each.
-Sources downloaded for this pass (kept outside the repo, `C:/Users/Connect/research/`): 13 MB on databases
+Sources downloaded for this pass (kept outside the repo): 13 MB on databases
 (`snm-db`: VS Code storage, Signal Desktop `ts/sql`, Actual Budget `loot-core`, Joplin, WatermelonDB, Litestream,
 SQLite source `wal.c`/`pager.c`/`where.c`/`analyze.c`, sqlite.org docs, Datasette and sqlite-utils docs) and 16 MB on
 caching (`snm-cache`: node-lru-cache, DataLoader, http-cache-semantics, Apollo `InMemoryCache`, urql graphcache,

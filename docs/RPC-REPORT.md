@@ -145,6 +145,63 @@ sides, and its numbers agree call for call, so the pairs are fair. Counts per ph
 - With nobody there, the new version makes 24% fewer database statements, 37% fewer commits (54 -> 34) and 59% fewer
   screen reads, and it stops asking the outside port-check service.
 
+## Earlier withdrawals: every real devnet node key (history check)
+
+`history-check.yml` (`tools/rpc-load/history-check.ts`) reads each node key's history with each reader version and
+compares what each would file. It reads only: no wallet, no money. The first run (50847587120) covered all 86 node
+keys of the 113 node accounts on devnet:
+
+| | v0.4.0-rc1: the key's history | v0.4.0-rc3: its token account's history |
+|---|---|---|
+| Calls (signature pages + transactions) | 14,645 | 4,510 (69% fewer; 84% without the test wallet key) |
+| A busy node key (3,000+ own transactions) | about 3,004 calls | 124 to 150 calls (96% fewer) |
+| Withdrawals and payouts found | 516 | 744: the same 516, plus 228 older ones rc1 cut off at 3,000 |
+| Moves missed against rc1 | - | **0** |
+
+The check also found a flaw in rc3. On 10 small keys the token account is the long history: 271 transactions against
+10, program credits the key takes no part in. There rc3 cost 1,096 calls more than rc1.
+- **Fix on main (after rc3):** fetch only the transactions in both histories. A move is a withdrawal the key signs or
+  tDVPN it sends, so it is always in both. Token account transactions older than the key's newest 3,000 are kept too.
+- **Proof:** a test fails on rc3 (42 fetches against 2). The re-run compares all three readers on every key.
+- **Second fix on main:** a key whose whole history is 10 transactions or fewer is read as it is (2 calls, not 3).
+
+The last run (50865094959) compared all three readers on all 113 node keys on devnet. The check tool had counted
+one call too many per key for both new readers (corrected in `history-check.ts`); the figures here are corrected:
+
+| | rc1 | rc3 | main |
+|---|---|---|---|
+| Calls | 14,866 | 4,534 (-69.5%) | **3,580 (-75.9%)** |
+| Keys that cost more than rc1 | - | 12 | **0** (55 small keys cost the same) |
+| Withdrawals and payouts found | 518 | 746 | 746 |
+| Missed against both others | - | 0 | **0** |
+
+## Live: a node with a past, read on a new computer
+
+Lane 3 of run 50851131819 (rc3):
+- A node deployed over SSH earned through 15 paid sessions and was withdrawn three times.
+- Then a new computer: an empty profile with the same wallet, the server reconnected (`nodes.adopt`).
+- After 15 minutes its earnings ledger equalled the first computer's: earned 0.00294, paid 0.00294 tDVPN.
+- That first read cost 2 signature pages, 1 token account list and 58 transaction reads. Most of the 58 are session
+  credits on the token account; the fix above reads only the few the key signed.
+
+## Live: two nodes, server faults, window in the tray
+
+Lanes 0 (rc1) and 1 (rc3) of run 50851131819: two local nodes, 12 paid sessions, then the counting proxy answered the
+app alone with errors. App RPC calls per phase, rc1 -> rc3:
+
+| Phase (minutes) | App calls | What it shows |
+|---|---|---|
+| Server answers 429 (3) | 35 -> 32 | about 11 a minute while refused; both back off the same way |
+| Server answers 503 (3) | 3 -> 3 | one a minute |
+| Server hangs, answered 504 after 2 min (2) | 1 -> 1 | one call waits; nothing piles up |
+| Server back (5) | first good answer after 5 s -> 19 s | both recover by themselves |
+| Window closed to the tray (20) | 11 -> 11 | 0.55 a minute, two nodes |
+| Nobody at the computer, window open (25) | 16 -> 15 | 0.6 a minute, two nodes |
+
+The pair agrees within one or two calls: rc1 already paced the app's own RPC. The lanes failed only after measuring,
+on two test-harness bugs (an rc1 checkout without the node-key saver; root-owned node files the profile archive could
+not read), both fixed in `lanes.yml`.
+
 ## Simulated: 15 minutes, real devnet chain
 
 | Case | RPC per minute, old -> new | Database statements per minute, old -> new |
@@ -275,6 +332,25 @@ The trim itself was cheap everywhere (15-56 ms); the checkpoint after it was the
 Per minute, nobody at the computer: database commits 4.2-4.3 -> 1.0, window pushes 37 -> 1.1 KB, CPU 0.29 -> 0.24 s (Mac)
 and 0.17 -> 0.13 s (Windows), Windows file write operations 175 -> 34 (-81%). Every phase passed on both; the checkpoint
 thread started in the built app on Windows (no fallback warning).
+
+**Final soak: 4 hours with nobody there (51076518245, Linux; rc1 277279b against public 5a6b927, every fix; money OK,
+3 wallets, both lanes swept to 0; no secret in any log).** One node, 6 paid sessions, then 240 minutes without input,
+then a restart on the same profile. Per minute over the 240 minutes, rc1 -> final:
+
+| Resource | rc1 | final |
+|---|---|---|
+| App RPC calls (0 refused on both) | 0.5 (114 in 4 h) | 0.5 (123 in 4 h) |
+| Docker calls | 9.2 | 7.1 (-23%) |
+| Window pushes | 36.1 KB | 0.9 KB (-98%) |
+| Screen reads (IPC) | 0.9 KB | 0.1 KB |
+| Settings-file writes | 0.43 | 0.26 (-40%) |
+| Database statements | 4.1 | 1.0 (-76%) |
+| Main process CPU | 0.14 s | 0.11 s (-21%) |
+| Main process memory, min 10 -> 240 | 247 -> 248 MB | 252 -> 256 MB |
+| Write log on disk, largest | 4,023 KB | 4,003 KB (both at the 4 MB cap) |
+
+Nothing grew over the 4 hours on either side: memory flat (all processes 866-917 MB), the write log at its cap, RPC
+steady. After the restart: window pushes 50.7 -> 9.5 KB a minute, database statements 15.5 -> 5.2.
 
 **Live, with real disk bytes (eff8 51008565820, Linux, rc1 against public 5696136; run in the CI copy;
 money OK, every lane swept to 0).** Per minute, rc1 -> main:

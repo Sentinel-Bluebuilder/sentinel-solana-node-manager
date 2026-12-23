@@ -1,7 +1,7 @@
 # Screen inspection
 
 Opens every screen of the real app with no window on screen, at set sizes, themes, languages and data, measures
-tables and layout, and saves screenshots. Brief: `Desktop/sentinel-design-standard/docs/NODE-MANAGER-SCREEN-INSPECTION.md`.
+tables and layout, and saves screenshots.
 
 ## Turning it on
 - **One run, no window:** `npm run build`, then `npm run inspect` (options below). Or start the app with
