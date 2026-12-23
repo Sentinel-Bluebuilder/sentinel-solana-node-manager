@@ -90,7 +90,48 @@ export interface BuildProvenance {
   subjects: { name: string; sha256: string }[];
 }
 
+/**
+ * `UNSIGNED-<os>-<arch>.json` (same form as the file list): the app folder before code signing. A code signature carries
+ * its time, so two signed builds always differ; the second build is compared with this one.
+ */
+export const unsignedListName = (os: string, arch: string): string => `UNSIGNED-${os}-${arch}.json`;
+export const reproducedName = (os: string, arch: string): string => `REPRODUCED-${os}-${arch}.json`;
+
+/** `REPRODUCED-<os>-<arch>.json`, written by tools/compare-builds.mjs only when a second machine built the same files. */
+export interface Reproduced {
+  schema: 1;
+  version: string;
+  commit: string;
+  /** SHA-256 of the unsigned list that was compared. */
+  unsigned: string;
+  same: number;
+  total: number;
+}
+
+/** The files a code signature changes or adds: programs, libraries and the seals of a macOS bundle. */
+const SIGNED_FILES = /\.(exe|dll|node|dylib)$|(^|\/)_CodeSignature\/|(^|\/)CodeResources$|^MacOS\/[^/]+$|\.app\/Contents\/MacOS\/[^/]+$|\.framework\/(Versions\/[^/]+\/)?[^/.]+$|\/Helpers\/[^/.]+$/;
+
+/** What else than code signing changed between the two lists. Empty = the released files are the compared ones. */
+export function changedBeyondSigning(unsigned: FileEntry[], released: FileEntry[]): string[] {
+  const before = new Map(unsigned.map((f) => [f.path, f.sha256]));
+  const after = new Set(released.map((f) => f.path));
+  return [
+    ...released.filter((f) => before.get(f.path) !== f.sha256).map((f) => f.path),
+    ...unsigned.filter((f) => !after.has(f.path)).map((f) => f.path),
+  ].filter((p) => !SIGNED_FILES.test(p));
+}
+
+/** The certificate on the running program, as the operating system judges it. */
+export interface CodeSignature {
+  valid: boolean;
+  signer: string;
+}
+
 export interface VerifyReport {
+  /** Null: no result in the release, or one that does not fit it. */
+  reproduced: Pick<Reproduced, 'same' | 'total'> | null;
+  /** Null: not signed, not read, or a system without such a check (Linux). */
+  signature: CodeSignature | null;
   /** Empty when GitHub was never read: only the facts of this computer are filled in. */
   checkedAt: string;
   /** Set when GitHub could not be read. The facts are from `checkedAt`, or only local when that is empty. */
@@ -114,6 +155,8 @@ export interface VerifyReport {
     languages: { name: string; bytes: number }[];
   } | null;
   commits: { sha: string; title: string; at: string; signed: boolean; url: string }[];
+  /** The last 20 commits that led to this version (without a release: the newest ones). Later commits do not change this app. */
+  history: { signed: number; total: number };
   runs: { name: string; result: string; branch: string; commit: string; at: string; url: string }[];
   /** App releases, newest first. Node image releases are in `nodeImage`. */
   releases: ReleaseInfo[];
@@ -139,8 +182,11 @@ export function verdictOf(r: Pick<VerifyReport, 'proofs' | 'stale'>): Verdict {
 
 /** Files that can run: programs and scripts, and on macOS and Linux programs have no extension at all. */
 const RUNS_CODE = /(\.(exe|dll|node|asar|so|dylib|cjs|mjs|js|com|bat|cmd|ps1|vbs|sh|py|pl|jar)(\.\d+)*|(^|\/)[^./]+)$/i;
-/** Written by the Windows installer itself, after the list was made: its uninstaller and its helper. */
-const INSTALLER_FILES = /^(Uninstall [^/]+\.exe|resources\/elevate\.exe)$/i;
+/**
+ * Written by one kind of package and not by the others, so not in the list (tools/release-files.mjs leaves them out): the
+ * Windows uninstaller and its helper, and the text file deb and rpm carry for AppArmor.
+ */
+const INSTALLER_FILES = /^(Uninstall [^/]+\.exe|resources\/elevate\.exe|resources\/apparmor-profile)$/i;
 
 /**
  * `appImage`: an AppImage wraps the app in start files of its own (AppRun, icon, desktop entry), so there an extra

@@ -44,14 +44,26 @@ main:has(.us-page) { scrollbar-gutter: stable; }
   font-variant-numeric: tabular-nums;
 }
 .us-active-filters { align-items: start; column-gap: 16px; }
+/* In the tab row: takes the room between the tabs and the view switch, and wraps under them only when it must. */
+.us-report-toolbar > .us-active-filters { flex: 1 1 320px; min-inline-size: 0; padding-block: 4px; }
+.us-report-toolbar > .us-active-filters + .us-view { margin-inline-start: 0; }
+.er-node-report.us-page .us-report-toolbar:has(> .us-active-filters) { block-size: auto; }
 .us-filter-chips {
   flex: 1 1 240px;
   min-inline-size: 0;
-  max-block-size: 90px;
+  /* Three whole rows of 28 px chips and their 6 px gaps fit; 90 px made three rows scroll by 10 px (god mode, run 22). */
+  max-block-size: calc(3 * 28px + 2 * 6px + 4px);
   padding: 2px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+/* The Usage page itself scrolls, so a fourth row of chips (14 filters) scrolled inside a page that scrolls
+   (god mode, run 23): there every chip shows. The node report keeps the cap: its cards share a fixed height. */
+.us-page:not(.er-node-report) .us-filter-chips { max-block-size: none; overflow-y: visible; }
+/* With the filter card open the History page is taller than the window and scrolls anyway. Its table then keeps
+   its own height instead of a 118 px box that scrolled too (run 23: Month, two rows, 22 px). */
+.page-body:has(> .us-page.data-page-fit > .us-filters) { block-size: auto; }
+.us-page.data-page-fit:has(> .us-filters) > .data-panel > .data-viewport { flex: none; contain: none; min-block-size: 0; }
 .us-filter-actions { margin-inline-start: auto; min-block-size: 32px; }
 .us-chip {
   display: inline-flex;
@@ -693,6 +705,14 @@ td .us-proto { vertical-align: middle; }
   .us-page.er-inventory-page { --table-pager-padding: 2px 12px; }
   .tbl.us-nodes.er-inventory-table thead th { padding-block: 2px; }
   .tbl.us-nodes tbody td:not([colspan]) { padding-block: 0; }
+}
+/* History in a low window: the summary, the coverage line and the tools took 22 px more than the window had,
+   so the page scrolled to reach the pager (1024×640). Tighter rows above the table give that room back. */
+@media (max-height: 700px) {
+  .us-history-summary .us-chart-facts { padding-block: 8px 10px; }
+  .us-history-group h3 { margin-block-end: 4px; }
+  .us-history-coverage { padding-block: 6px; }
+  .us-page .report-history .report-tools { padding-block: 6px; }
 }
 @media (max-width: 1220px) {
   .us-c-user { display: none; }

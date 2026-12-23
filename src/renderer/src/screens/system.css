@@ -1309,8 +1309,9 @@ main > div:has(> .docker-page) { height: 100%; }
   min-height: 0;
 }
 .docker-page > :not(.docker-nodes) { flex: none; }
-.docker-nodes { display: flex; flex-direction: column; min-height: min-content; }
+.docker-nodes { display: flex; flex-direction: column; min-height: auto; }
 .docker-nodes > header { flex: none; }
+.docker-page > .docker-nodes-empty { padding: 32px; }
 .docker-hero {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
@@ -1410,7 +1411,7 @@ main > div:has(> .docker-page) { height: 100%; }
   font-size: 14px;
   font-weight: 500;
 }
-.docker-nodes h2 {
+.docker-nodes h2, .docker-nodes-empty h2 {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1431,7 +1432,6 @@ main > div:has(> .docker-page) { height: 100%; }
   color: var(--text-dim);
 }
 .docker-nodes li + li { border-top: 1px solid var(--border); }
-.docker-nodes:has(ul) { min-height: auto; }
 .docker-nodes ul { min-height: 64px; overflow-y: auto; overscroll-behavior-y: contain; }
 .docker-nodes header { flex-wrap: wrap; }
 .docker-node:hover, .docker-node:focus-visible { background: var(--bg-card-hover); }
@@ -1459,17 +1459,16 @@ main > div:has(> .docker-page) { height: 100%; }
 .docker-node-state {
   color: var(--yellow);
 }
-.docker-empty { padding: 20px; }
 .docker-recovery {
   padding: 14px 20px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
 }
 .docker-recovery > .material-symbols-outlined,
-.docker-recovery p, .docker-empty {
+.docker-recovery p {
   color: var(--text-dim);
 }
-.docker-recovery p, .docker-empty {
+.docker-recovery p {
   font-size: 13px;
   line-height: 1.45;
 }
