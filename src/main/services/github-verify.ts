@@ -1,12 +1,14 @@
 import { app } from 'electron';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import nodeFs from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import {
-  compareFiles, fileListName, filesMatch, parseFileList, parsePackages, VERIFY_REPO, VERIFY_LICENCE, VERIFY_LICENCE_BLOB, VERIFY_REPO_ID, VERIFY_REPO_URL, VERIFY_WORKFLOW,
-  type BuildProvenance, type FileEntry, type FileList, type Proof, type ProofCode, type ReleaseInfo, type VerifyReport,
+  changedBeyondSigning, compareFiles, fileListName, filesMatch, parseFileList, parsePackages, reproducedName, unsignedListName, VERIFY_REPO, VERIFY_LICENCE, VERIFY_LICENCE_BLOB, VERIFY_REPO_ID, VERIFY_REPO_URL, VERIFY_WORKFLOW,
+  type BuildProvenance, type CodeSignature, type FileEntry, type FileList, type Proof, type ProofCode, type ReleaseInfo, type Reproduced, type VerifyReport,
 } from '../../shared/github-verify';
 import { AttestationError, isBuildStatement, unpackBundle, verifyProvenance } from './attestation';
 import { log } from './logger';
@@ -247,6 +249,82 @@ async function buildProof(about: VerifyReport['app'], own: ApiRelease | undefine
   }
 }
 
+// ─── Built again ───
+
+type Subjects = NonNullable<BuildProvenance>['subjects'];
+const sha256Of = (b: Buffer | string): string => createHash('sha256').update(b).digest('hex');
+
+/**
+ * Counts only when the result and the list it is about are both in the signed statement, name this release, every file
+ * was equal, and the released files differ from that list by code signing alone.
+ */
+export function judgeReproduced(
+  about: Pick<VerifyReport['app'], 'version' | 'os' | 'arch'>, commit: string, subjects: Subjects, released: FileList, result: Buffer, unsigned: Buffer,
+): VerifyReport['reproduced'] {
+  const signed = (name: string, raw: Buffer): boolean => subjects.some((s) => s.name === name && s.sha256 === sha256Of(raw));
+  if (!signed(reproducedName(about.os, about.arch), result) || !signed(unsignedListName(about.os, about.arch), unsigned)) return null;
+  const r = JSON.parse(result.toString('utf8')) as Reproduced;
+  const list = parseFileList(unsigned.toString('utf8'));
+  const fits = r.schema === 1 && r.version === about.version && r.commit === commit && r.unsigned === sha256Of(unsigned)
+    && list.version === about.version && list.commit === commit && list.os === about.os && list.arch === about.arch
+    && r.total === list.files.length && r.total > 0 && r.same === r.total && changedBeyondSigning(list.files, released.files).length === 0;
+  return fits ? { same: r.same, total: r.total } : null;
+}
+
+async function reproduced(about: VerifyReport['app'], own: ApiRelease | undefined, build: Build & { list: FileList | null }): Promise<VerifyReport['reproduced']> {
+  const asset = (name: string): string | undefined => own?.assets.find((a) => a.name === name)?.browser_download_url;
+  const [resultUrl, listUrl] = [asset(reproducedName(about.os, about.arch)), asset(unsignedListName(about.os, about.arch))];
+  if (!resultUrl || !listUrl || !build.provenance || !build.list) return null;
+  try {
+    const [result, unsigned] = await Promise.all([download(resultUrl, 100_000), download(listUrl, MAX_LIST)]);
+    return result && unsigned ? judgeReproduced(about, build.provenance.commit, build.provenance.subjects, build.list, result, unsigned) : null;
+  } catch (err) {
+    log.warn('second build not read', { err: (err as Error).message });
+    return null;
+  }
+}
+
+// ─── Code signing ───
+
+/** `status|subject` of Get-AuthenticodeSignature. Only Valid counts: HashMismatch is a changed file, UnknownError an unknown signer. */
+export function windowsSignature(out: string): CodeSignature | null {
+  const [status, ...rest] = out.trim().split('|');
+  const signer = /(?:^|,\s*)(?:CN|O)=("[^"]+"|[^,]+)/.exec(rest.join('|'))?.[1].replaceAll('"', '').trim() ?? '';
+  return signer ? { valid: status === 'Valid', signer } : null;
+}
+
+/** `details`: what `codesign -dv --verbose=2` says. An ad-hoc signature names nobody and never counts. */
+export function macSignature(details: string, sealed: boolean, accepted: boolean): CodeSignature | null {
+  const signer = /^Authority=Developer ID Application: (.+)$/m.exec(details)?.[1].trim();
+  return signer ? { valid: sealed && accepted, signer } : null;
+}
+
+/** Asks the operating system about the running program. Linux has no such check. */
+async function codeSignature(): Promise<CodeSignature | null> {
+  if (!app.isPackaged || process.platform === 'linux') return null;
+  const run = promisify(execFile);
+  try {
+    if (process.platform === 'win32') {
+      // Without PSModulePath: one left by PowerShell 7 makes Windows PowerShell load the wrong security module.
+      const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '$s = Get-AuthenticodeSignature -LiteralPath $env:SNM_SIGNED_FILE; "$($s.Status)|$($s.SignerCertificate.Subject)"'],
+      { env: { ...process.env, PSModulePath: '', SNM_SIGNED_FILE: process.execPath }, timeout: 30_000, windowsHide: true });
+      return windowsSignature(stdout);
+    }
+    const bundle = path.dirname(installRoot());
+    const passes = (cmd: string, args: string[]): Promise<boolean> => run(cmd, args, { timeout: 60_000 }).then(() => true, () => false);
+    const { stderr } = await run('/usr/bin/codesign', ['-dv', '--verbose=2', bundle], { timeout: 30_000 });
+    if (!macSignature(stderr, true, true)) return null;
+    const [sealed, accepted] = await Promise.all([
+      passes('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]), passes('/usr/sbin/spctl', ['--assess', '--type', 'execute', bundle]),
+    ]);
+    return macSignature(stderr, sealed, accepted);
+  } catch (err) {
+    log.warn('code signature not read', { err: (err as Error).message });
+    return null;
+  }
+}
+
 // ─── The report ───
 
 async function packages(): Promise<VerifyReport['packages']> {
@@ -292,7 +370,11 @@ async function read(): Promise<VerifyReport> {
       return { name: a.name, size: a.size, sha256, url: gitHubLink(a.browser_download_url), proven: r.tag_name === tag && proven.has(`${a.name} ${sha256}`) };
     }),
   }));
-  const computer = await computerProof(about, build.list, build.proof);
+  // One more call only when the code moved on after this release.
+  const history = tagged && commits?.[0]?.sha !== tagged.sha ? await api<ApiCommit[]>(`/commits?per_page=20&sha=${tagged.sha}`) : commits;
+  const [computer, again, signature] = await Promise.all([
+    computerProof(about, build.list, build.proof), reproduced(about, published.find((r) => r.tag_name === tag), build), codeSignature(),
+  ]);
 
   const imageTag = PREBUILT_IMAGE_RELEASE_URL.split('/').pop() ?? '';
   const image = all.find((r) => r.tag === imageTag);
@@ -315,6 +397,7 @@ async function read(): Promise<VerifyReport> {
       bytes: blobs?.reduce((n, f) => n + (f.size ?? 0), 0) ?? null,
       languages: Object.entries(languages ?? {}).map(([name, n]) => ({ name, bytes: n })),
     },
+    history: { signed: (history ?? []).filter((c) => c.commit.verification?.verified === true).length, total: history?.length ?? 0 },
     commits: (commits ?? []).map((c) => ({
       sha: c.sha, title: c.commit.message.split('\n')[0], at: c.commit.author.date, signed: c.commit.verification?.verified === true, url: gitHubLink(c.html_url),
     })),
@@ -324,6 +407,8 @@ async function read(): Promise<VerifyReport> {
     releases: all.filter((r) => !r.tag.startsWith('node-image-')),
     provenance: build.provenance,
     files: computer.files,
+    reproduced: again,
+    signature,
     nodeImage: {
       tag: imageTag,
       url: image?.url || `${VERIFY_REPO_URL}/releases/tag/${imageTag}`,
@@ -344,7 +429,7 @@ async function localReport(code: ProofCode): Promise<VerifyReport> {
   return {
     checkedAt: '', app: aboutApp(),
     proofs: { source: unread, commit: unread, build: unread, release: unread, computer: unread },
-    repo: null, commits: [], runs: [], releases: [], provenance: null, files: null,
+    repo: null, commits: [], history: { signed: 0, total: 0 }, runs: [], releases: [], provenance: null, files: null, reproduced: null, signature: null,
     nodeImage: {
       tag: PREBUILT_IMAGE_RELEASE_URL.split('/').pop() ?? '', url: PREBUILT_IMAGE_RELEASE_URL,
       files: ['amd64', 'arm64'].map((arch) => {

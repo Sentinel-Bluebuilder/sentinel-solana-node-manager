@@ -39,7 +39,7 @@ export const relistNow = (id: string) => manager.relistNow(id);
 export const withdrawBondNow = (id: string) => manager.withdrawBondNow(id);
 export const retryRemovalNow = (id: string) => manager.retryRemovalNow(id);
 export const forgetServerNow = (id: string) => manager.forgetServerNow(id);
-export const testNodeSession = (id: string, opts: { clientOn?: 'host' | 'here'; hnsProbe?: boolean; service?: VpnServiceType; wallet?: string | null } = {}) =>
+export const testNodeSession = (id: string, opts: { clientOn?: 'host' | 'here'; hnsProbe?: boolean; service?: VpnServiceType; wallet?: string | null; mode?: 'voucher' | 'stream' } = {}) =>
   testNode(id, opts);
 
 export type { DeployedNode, NodeLiveStatus };

@@ -4,6 +4,7 @@ import type Database from 'better-sqlite3';
 import { log } from './logger';
 import { getDB } from './metrics';
 import { batchWrites } from './write-batch';
+import { lookAtLog } from './checkpoint-thread';
 import { isWalletView, walletView } from './wallet-db';
 import { withWalletScope } from './wallet-scope';
 import { readStore } from './store';
@@ -76,6 +77,8 @@ function db(): Database.Database | null {
   const handle = ready?.open ? ready : getDB();
   if (!handle) return null;
   batchWrites(handle);
+  // As getDB does: the kept handle skips it, and reads were the only thing that ran between rounds (once a second).
+  if (handle === ready) lookAtLog(handle);
   try {
     if (ready === handle) {
       const zone = timeZone();

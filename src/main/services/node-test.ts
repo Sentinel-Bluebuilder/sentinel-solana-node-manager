@@ -175,17 +175,21 @@ i=0; while [ $i -lt 90 ] && ! grep -q '"message":"ready"' $H/client.log 2>/dev/n
     start_daemon
   fi
 done
+# The client refuses to start when this machine's clock is over 60 s from chain time (dvpnd preflight "local clock is
+# … away from chain time"; auth.MaxRequestSkew). Clients and the node check each other's requests the same way, so a
+# server with a wrong clock serves nobody (A16, CI chaos39 51359833393: clock +1 h, read as "short of memory").
+grep -q '"message":"ready"' $H/client.log || ! grep -q 'away from chain time' $H/client.log || { echo "FAIL clock"; echo LOG_BEGIN; tail -30 $H/client.log; echo LOG_END; kill -TERM $DP; exit 11; }
 grep -q '"message":"ready"' $H/client.log || { echo "FAIL daemon-not-ready"; echo LOG_BEGIN; echo "daemon pid alive: $(kill -0 $DP 2>/dev/null && echo yes || echo no)"; ls -la $H; tail -30 $H/client.log; tail -5 $H/init.log; echo LOG_END; kill -TERM $DP; exit 11; }
 echo "STEP session-start"
 # Newer dvpnctl (ddv18.32+) moved client sessions under "client" and renamed the escrow flag.
 if $C client --help >/dev/null 2>&1; then S="client"; EF="--escrow-base-units"; else S="session"; EF="--escrow"; fi
-OUT=$($C $S start $CI --node "$NODE" --new-channel --mode voucher $EF "$ESCROW" 2>&1); RC=$?
+OUT=$($C $S start $CI --node "$NODE" --new-channel --mode "$MODE" $EF "$ESCROW" 2>&1); RC=$?
 # A host outside our network reaches Solana through public devnet, which answers bursts with
 # 429 "rate limits exceeded" (e2e 11-10, arm64 VPS). Retry once after a pause, as a real client
 # would; a channel the failed try opened is found by the before/after channel diff and swept.
 if [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -qiE 'rate limit|429'; then
   echo "RETRY session-start after an RPC rate limit"; sleep 15
-  OUT=$($C $S start $CI --node "$NODE" --new-channel --mode voucher $EF "$ESCROW" 2>&1); RC=$?
+  OUT=$($C $S start $CI --node "$NODE" --new-channel --mode "$MODE" $EF "$ESCROW" 2>&1); RC=$?
 fi
 echo "SESSION_START_RC $RC"
 echo "SESSION_START_BEGIN"; echo "$OUT"; echo "SESSION_START_END"
@@ -257,9 +261,13 @@ function withHostRuntime<T>(node: DeployedNode, fn: (rt: import('./node-runtime'
  */
 const HERE_CLIENT_ID = RESERVED_RUNTIME_HOME_IDS[0];
 
+/** How a test session's channel pays the node: per GB (voucher) or per hour (stream). */
+export type TestChannelMode = 'voucher' | 'stream';
+export const TEST_CHANNEL_MODES: readonly TestChannelMode[] = ['voucher', 'stream'];
+
 export async function testNode(
   nodeId: string,
-  opts: { onStep?: (s: string) => void; clientOn?: 'host' | 'here'; hnsProbe?: boolean; service?: VpnServiceType; wallet?: string | null } = {},
+  opts: { onStep?: (s: string) => void; clientOn?: 'host' | 'here'; hnsProbe?: boolean; service?: VpnServiceType; wallet?: string | null; mode?: TestChannelMode } = {},
 ): Promise<NodeTestResult> {
   // The wallet the test was asked for, fixed now: switched during the test, another wallet would pay a channel on
   // this wallet's node. appKeypair refuses a wallet that is no longer the open one.
@@ -362,6 +370,8 @@ export async function testNode(
           // gateway, a local validator) must keep going to the host.
           `PORTS=${nodePorts(node).join(',')}`,
           `SERVICE=${service}`,
+          // F2: how the test channel pays, voucher (per GB, the default) or stream (per hour).
+          `MODE=${opts.mode ?? 'voucher'}`,
           `LAYOUT=${layout}`,
           // An outside client must reach the public URI itself: no hairpin fallback.
           `NO_HAIRPIN=${clientOn === 'here' && node.target === 'remote' ? '1' : ''}`,
@@ -441,7 +451,10 @@ export async function testNode(
       step(`client daemon log: ${between(out, 'LOG_BEGIN', 'LOG_END').replace(/\s+/g, ' ').slice(-900)}`);
       // 137: killed from outside (docker kill, or the computer ran out of memory).
       if (run.exitCode === 137) throw new Error('The test client was stopped before it finished. Start the test again; if it repeats, the computer may be short of memory.');
-      throw new Error(`client run failed (${fail}). Session start said: ${start.slice(0, 400) || '—'}\n${between(out, 'LOG_BEGIN', 'LOG_END').slice(-800) || out.slice(-800)}`);
+      // The client's own words (dvpnd's gRPC error, its log) stay in the steps above and the log: on screen and in the
+      // event a person reads one sentence (A10, CI chaos23 51101593371: "rpc error: code = FailedPrecondition …").
+      step(`client failed at ${fail}; session start said: ${start.slice(0, 400).replace(/\s+/g, ' ') || '—'}`);
+      throw new Error(testClientFailureMessage(fail));
     }
     step(`session ${result.sessionId}, downloaded ${result.downloadedBytes} B, client metered ${result.clientBytes ?? '?'} B`);
     const meter = between(out, 'METER_BEGIN', 'METER_END');
@@ -500,4 +513,13 @@ export async function testNode(
   // Fix B: start the escrow close right away (2 h grace for the node to redeem), in the background.
   if (result.channel) void autoSweepTestChannels({ force: true }).catch((err: unknown) => log.warn('post-test escrow sweep failed', { nodeId, err: (err as Error).message }));
   return result;
+}
+
+/** One sentence for a test client that stopped at `phase` (the FAIL line of the client script). */
+export function testClientFailureMessage(phase: string): string {
+  if (phase === 'session-start') return 'The node did not open the test session. It may have stopped or restarted while the session was opening: check that it is online and test again. The steps of this test show the details.';
+  if (phase === 'daemon-not-ready') return 'The test client did not start on the server. Test again; if it repeats, the server may be short of memory or its Docker is stuck. The steps of this test show the details.';
+  if (phase === 'clock') return 'The server\'s clock is more than a minute away from the network\'s time, so clients cannot connect to its nodes. Turn on time sync on the server (sudo timedatectl set-ntp true), then test again.';
+  if (phase === 'init') return 'The test client could not be set up on the server. Test again; the steps of this test show the details.';
+  return 'The test session stopped before it finished. Test again; the steps of this test show the details.';
 }

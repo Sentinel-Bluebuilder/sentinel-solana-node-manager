@@ -1534,19 +1534,22 @@ export const MAIN_COMMANDS: MainCliCommand[] = [
     name: 'nodes.test',
     group: 'nodes',
     summary: 'Run a real paid session against the node from a throwaway client container (wallet pays).',
-    usage: `nodes.test <nodeId> [--client host|here] [--hns-probe] [--service ${SERVICE_LIST}]`,
+    usage: `nodes.test <nodeId> [--client host|here] [--hns-probe] [--service ${SERVICE_LIST}] [--mode voucher|stream]`,
     args: [
       { name: 'nodeId', kind: 'positional', required: true, describe: 'Node id.' },
       { name: 'client', kind: 'flag', describe: "Where the paying client runs: 'host' (the node's host, default) or 'here' (this machine — a real outside client for a remote node)." },
       { name: 'hns-probe', kind: 'bool', describe: 'Also resolve an HNS name and an ICANN name through the tunnel with the HNS resolver off (with it on, the check always runs).' },
       { name: 'service', kind: 'flag', describe: 'Protocol to test on a node serving several (default: its primary).' },
+      { name: 'mode', kind: 'flag', describe: 'How the test channel pays: voucher (per GB, default) or stream (per hour).' },
     ],
     exec: (p) => {
       const c = optionalFlag(p, 'client') ?? 'host';
       if (c !== 'host' && c !== 'here') throw new Error('--client must be host or here');
       const service = optionalFlag(p, 'service');
       if (service !== undefined && !isVpnServiceType(service)) throw new Error(`--service must be one of ${SERVICE_LIST}`);
-      return testNodeSession(requireNodeId(p, 0), { clientOn: c, hnsProbe: boolFlag(p, 'hns-probe'), service, wallet: p.walletAddress });
+      const mode = optionalFlag(p, 'mode');
+      if (mode !== undefined && mode !== 'voucher' && mode !== 'stream') throw new Error('--mode must be voucher or stream');
+      return testNodeSession(requireNodeId(p, 0), { clientOn: c, hnsProbe: boolFlag(p, 'hns-probe'), service, wallet: p.walletAddress, mode });
     },
   },
   {
@@ -1977,8 +1980,9 @@ export const COMMAND_PACE: Record<string, { burst: number; perSecond: number; wa
 
 const paceTokens = new Map<string, { tokens: number; at: number }>();
 
-function paceTurn(name: string, pace: { burst: number; perSecond: number }): boolean {
-  const now = Date.now();
+// Monotonic time: on the wall clock a clock set back 1 h left every paced command refused, or waiting, for the hour
+// (A16-3, CI chaos46 51374059557: nodes.test "run too often" for every try after the clock went back).
+export function paceTurn(name: string, pace: { burst: number; perSecond: number }, now = performance.now()): boolean {
   const b = paceTokens.get(name) ?? { tokens: pace.burst, at: now };
   b.tokens = Math.min(pace.burst, b.tokens + ((now - b.at) / 1000) * pace.perSecond);
   b.at = now;
