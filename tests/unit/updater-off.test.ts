@@ -38,7 +38,8 @@ describe('M2: updater is off and never fetches', () => {
   it('has no publish channel in the build config (no app-update.yml in the app)', () => {
     const yml = readFileSync(join(root, 'electron-builder.yml'), 'utf8');
     const live = yml.split(/\r?\n/).filter((l) => !/^\s*#/.test(l));
-    expect(live.filter((l) => /^\s*publish\s*:/.test(l))).toEqual([]);
+    // Said outright: with no line at all electron-builder takes the repository from package.json and writes the file.
+    expect(live.filter((l) => /^\s*publish\s*:/.test(l))).toEqual(['publish: null']);
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { build?: { publish?: unknown } };
     expect(pkg.build?.publish).toBeUndefined();
   });
