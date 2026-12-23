@@ -134,8 +134,12 @@
   /* A bare line icon in the colour of its state: no tinted box behind it. */
   grid-area: icon; display: grid; place-items: center; inline-size: 28px; block-size: 28px; color: var(--tone-text);
 }
-.gv-link-title { grid-area: title; font-size: 15px; font-weight: 500; line-height: 1.25; }
-.gv-link-state { grid-area: state; font-size: 12px; color: var(--tone-text); line-height: 1.25; }
+/* 2 px of room above and below the glyphs, given back by the margins: the step titles' descenders crossed their
+   1.25 line box (god mode TEXT_GLYPH_CLIPPED `.gv-link button>span`, runs 21-22). The layout does not move. */
+.gv-link-title { grid-area: title; font-size: 15px; font-weight: 500; line-height: 1.25; padding-block: 2px; margin-block: -2px; }
+/* Two lines when a language needs them: Russian lost the end of "Public source". */
+.gv-link-title.row-text { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.gv-link-state { grid-area: state; font-size: 12px; color: var(--tone-text); line-height: 1.25; padding-block: 2px; margin-block: -2px; }
 
 .gv-evidence {
   position: relative;
@@ -165,13 +169,10 @@
 .gv-evidence-content:focus-visible { outline-offset: -2px; }
 .gv-evidence-summary h3 { margin: 0 0 2px; font-size: 14px; font-weight: 500; line-height: 1.25; color: var(--text); }
 .gv-evidence-summary p { font-size: 12px; line-height: 1.45; color: var(--text-dim); }
-.gv-evidence-controls {
-  display: grid;
-  grid-template-columns: minmax(0, 150px) minmax(0, 80px);
-  column-gap: 4px;
-}
-.gv-evidence-controls > .btn { min-inline-size: 0; block-size: 24px; padding: 0 8px; gap: 6px; }
-.gv-evidence-controls > .btn:first-child { justify-content: space-between; }
+.gv-evidence-controls { display: flex; flex-wrap: wrap; gap: 4px; }
+.gv-evidence-controls > .btn { max-inline-size: 100%; block-size: 24px; padding: 0 8px; gap: 6px; }
+/* As wide as its text: at a fixed width Russian lost most of "Details". */
+.gv-evidence-controls > .btn:first-child { min-inline-size: 150px; justify-content: space-between; }
 /* Clip room: the clipped labels cut their glyphs (UI audit TEXT_GLYPH_CLIPPED, 2026-12-17); the size stays. */
 .gv-evidence-controls > .btn > span:not(.material-symbols-outlined),
 .gv-evidence > .gv-facts :is(.sy-mono, .row-text) { padding-block: 2px; margin-block: -2px; }
@@ -193,8 +194,8 @@
 .gv-facts dd { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; min-width: 0; font-size: 13px; color: var(--text); overflow-wrap: anywhere; text-align: end; }
 .gv-evidence > .gv-facts {
   align-content: safe center;
-  grid-template-columns: minmax(0, 1fr) minmax(84px, 26%);
-  grid-template-rows: 17px 44px;
+  grid-template-columns: minmax(0, 1fr) minmax(84px, 36%);
+  grid-template-rows: auto auto;
   row-gap: 4px;
   min-block-size: 0;
   overflow: auto;
@@ -484,3 +485,7 @@ a.gv-strong:hover { color: var(--accent-bright); }
   .gv-wide .gv-facts { grid-template-columns: minmax(0, 1fr); }
   .gv-steps { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* The labels of the open link wrap: cut off, most languages lost the end of them. */
+.gv-evidence > .gv-facts dt, .gv-evidence > .gv-facts dt * { white-space: normal; overflow: visible; text-wrap: balance; line-height: 1.2; }
+.gv-evidence > .gv-facts dd .row-text:not(.sy-mono) { white-space: normal; overflow: visible; }

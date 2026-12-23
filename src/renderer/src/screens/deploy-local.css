@@ -14,7 +14,7 @@
   border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
   border-radius: var(--radius-md);
 }
-.dl-hint, .dl-choice small, .dl-preferences small, .dl-more-hint {
+.dl-hint, .dl-choice small, .dl-more-hint {
   font-size: 12px;
   font-weight: 400;
   color: var(--text-dim);
@@ -43,6 +43,7 @@
 .cap-sheet thead th { color: var(--text-dim); font-size: 11px; font-weight: 500; border-bottom: 1px solid var(--border); }
 .cap-sheet td:last-child .cap-value { font-size: 14px; }
 .cap-sheet tbody th, .cap-sheet td:last-child .cap-value { font-weight: 500; }
+.cap-sheet :is(.cap-value, .cap-missing) { display: block; }
 .cap-missing { color: var(--text-dim); font-size: 11px; }
 @container host-capacity (max-width: 410px) {
   .cap-summary { grid-template-columns: 1fr; gap: 6px; }
@@ -204,6 +205,9 @@
 .dl-main-title .info-tip-bubble { text-transform: none; letter-spacing: normal; font-weight: 400; }
 .dl-main-pick .field-input { width: auto; min-width: 140px; padding-block: 4px; }
 .dl-main-pick select:disabled { opacity: 0.55; cursor: not-allowed; }
+/* An open guide topic takes the steps' spare padding instead of making the panel scroll by 10-27 px (god mode,
+   run 22: "Hardware report contents" on all three deploy pages at 1280×720). */
+.dl-context-body:has(.dl-guide[open]) .dl-deploy-steps li { padding-block: 2px; }
 .dl-main-pick small { font-size: 11px; color: var(--text-dim); }
 /* Native option popups ignore the field colours; match the Nodes protocol filter. */
 .dl-main-pick option { color: var(--text); background: var(--bg-card-solid); }
@@ -272,10 +276,9 @@ html[data-theme='light'] .dl-choice-mark {
 .dl-more[open] .dl-chevron { transform: rotate(180deg); }
 .dl-more-body { display: grid; gap: 12px; padding-top: 12px; }
 .dl-field-error { color: var(--red); font-size: 12px; }
-.dl-preferences { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.dl-preferences { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0; margin: 0; border: 0; }
 .dl-preferences label { display: flex; align-items: start; gap: 8px; font-size: 12px; cursor: pointer; }
 .dl-preferences input { accent-color: var(--accent-fill); margin-top: 3px; }
-.dl-preferences small { display: block; font-size: 11px; }
 .dl-launch {
   display: flex;
   justify-content: space-between;
@@ -288,6 +291,7 @@ html[data-theme='light'] .dl-choice-mark {
   background: var(--bg-input);
 }
 .dl-runtime { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.dl-local-workspace .dl-runtime { line-height: 16px; }
 .dl-runtime-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--text-muted); }
 .dl-runtime-dot.ready { background: var(--green); }
 .dl-runtime-dot.offline { background: var(--yellow); }
@@ -416,6 +420,7 @@ html[data-theme='light'] .dl-choice-mark {
 .dl-guide[open] summary .material-symbols-outlined { transform: rotate(180deg); }
 .dl-guide[open] { padding-bottom: 12px; }
 .dl-guide p + p, .dl-guide a { margin-top: 8px; }
+.dl-guide-steps .dl-deploy-steps { padding-inline: 22px 0; }
 .dl-rule-list, .dl-host-guide { margin: 0; padding: 0 16px; }
 .dl-rule-list > div, .dl-host-guide > div { padding: 10px 0; }
 .dl-rule-list > div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; }
@@ -589,6 +594,14 @@ main > div:has(> .dl-batch-page) { height: 100%; }
 
 /* The app's main content box already accounts for the top bar and window chrome. */
 main > div:has(> .dl-workspace) { height: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  main.page-transition:has(> .page-body > .dl-local-workspace) { animation-name: deploy-local-fade; }
+}
+@keyframes deploy-local-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .dl-workspace {
   display: flex;
   flex-direction: column;
@@ -607,7 +620,7 @@ main > div:has(> .dl-workspace) { height: 100%; }
   line-height: 20px;
 }
 .dl-context header.dl-panel-head {
-  background: var(--bg-input);
+  background: transparent;
 }
 .dl-work-columns {
   flex: 1 1 0;
@@ -629,6 +642,9 @@ main > div:has(> .dl-workspace) { height: 100%; }
   align-content: start;
 }
 .dl-work-form > .dl-body { align-content: space-between; row-gap: 8px; scrollbar-gutter: stable; }
+.dl-local-workspace .dl-work-form > .dl-body { align-content: start; }
+.dl-local-workspace .cap-identity, .dl-local-workspace .cap-identity .sy-vendor { align-self: start; }
+.dl-local-workspace .dl-work-form .dl-launch { align-items: end; min-block-size: 55px; }
 .dl-context { grid-column: span 4; grid-template-rows: auto minmax(0, 1fr); }
 .dl-view-switch {
   display: flex;
@@ -649,7 +665,8 @@ main > div:has(> .dl-workspace) { height: 100%; }
   color: var(--text-dim);
 }
 .dl-view-switch button:hover { background: var(--bg-input); color: var(--text); }
-.dl-view-warning { flex: none; color: var(--yellow); }
+.dl-view-warning-slot { display: grid; place-items: center; flex: 0 0 14px; block-size: 14px; }
+.dl-view-warning { color: var(--yellow); }
 .dl-view-switch button[aria-pressed='true'] { color: var(--accent-bright); background: var(--accent-dim); }
 .dl-context-body .dl-panel {
   border: 0;
@@ -710,7 +727,6 @@ main > div:has(> .dl-workspace) { height: 100%; }
   .dl-work-form .dl-fields .field-label { margin-bottom: 3px; }
   .dl-work-form .dl-more summary { min-height: 26px; }
   .dl-work-form .dl-more-body { padding-top: 4px; }
-  .dl-work-form .dl-preferences small { display: none; }
   .dl-context .dl-funding { padding-block: 10px; }
   .dl-context .dl-rule-list > div { padding-block: 3px; }
   .dl-context .dl-panel-head { padding: 6px 12px; }
@@ -755,6 +771,71 @@ main > div:has(> .dl-workspace) { height: 100%; }
   .dl-ssh-node-title { display: block; font-size: 15px; font-weight: 500; }
 }
 
+.dl-work-form .dl-protocols .dl-choice,
+#batch-shared-settings .dl-choice {
+  min-height: 38px;
+  padding-block: 3px;
+}
+.dl-work-form .dl-protocols .dl-choice-mark,
+#batch-shared-settings .dl-choice-mark { inline-size: 26px; block-size: 26px; }
+.dl-work-form .dl-protocols .dl-main-pick,
+#batch-shared-settings .dl-main-pick { margin-block-start: 4px; }
+.dl-work-form .dl-protocols .dl-main-pick .field-input,
+#batch-shared-settings .dl-main-pick .field-input { padding-block: 3px; }
+.dl-work-form .dl-prices .dl-rate-grid { padding-block: 2px; }
+.dl-work-form .dl-rate-grid label { min-height: 44px; padding-block: 2px; }
+
+#batch-shared-settings > .batch-shared-body { display: grid; gap: 6px 12px; padding-block: 8px; }
+.batch-shared-dialog { inline-size: min(720px, calc(100vw - 32px)); max-block-size: calc(100vh - 32px); overflow-y: auto; }
+.batch-shared-body > *, .batch-shared-rates > label { min-inline-size: 0; }
+.batch-shared-rates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 6px 8px; }
+#batch-shared-settings .dl-section-title { margin-block-end: 4px; }
+#batch-shared-settings .dl-choices,
+#batch-shared-settings .dl-protos { row-gap: 6px; }
+#batch-shared-settings .dl-proto { padding-block: 4px; }
+#batch-shared-settings .field-label { margin-block-end: 3px; }
+#batch-shared-settings .dl-main-pick .field-label { margin: 0; }
+.batch-shared-rates .field-input { padding-block: 5px; }
+.batch-shared-options { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.batch-shared-options > div { flex: 1 1 min(100%, 350px); }
+.batch-shared-options > label { flex: 0 1 auto; }
+.batch-page.data-page-fit > .data-panel > .data-viewport { min-block-size: 80px; }
+
+@media (max-height: 800px) {
+  .dl-work-form .dl-protocols .dl-choice { min-height: 32px; padding-block: 2px; }
+  .dl-work-form .dl-protocols .dl-choice-mark { inline-size: 24px; block-size: 24px; }
+  .dl-work-form .dl-protocols .dl-choices { row-gap: 3px; }
+  .dl-work-form .dl-protocols .dl-main-pick .field-input { padding-block: 2px; }
+  .dl-work-form .dl-rate-grid label { min-height: 40px; gap: 0; }
+}
+
+@media (max-height: 760px) {
+  .batch-page.data-page { gap: 5px; }
+  .dl-work-form > .dl-body { row-gap: 3px; }
+  .dl-ssh-form :is(.dl-connection-fields, .dl-fields, .dl-more-body) .field-input { padding-block: 5px; }
+  .dl-ssh-form .dl-connection-fields .field-label { margin-block-end: 3px; }
+  .dl-ssh-form .dl-node-key legend { margin-block-end: 4px; }
+  :is(.dl-work-form, #batch-shared-settings) .dl-protocols .dl-section-title:has(.dl-main-pick) {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px 8px;
+    width: 100%;
+  }
+  :is(.dl-work-form, #batch-shared-settings) .dl-protocols .dl-section-title .dl-main-pick { margin: 0; flex-wrap: wrap; gap: 2px 6px; }
+  :is(.dl-work-form, #batch-shared-settings) .dl-protocols .dl-section-title .dl-main-pick .field-input { min-width: 108px; }
+  @container deployment-page (min-width: 680px) {
+    .dl-local-workspace .dl-more .dl-fields > label {
+      display: grid;
+      grid-template-columns: fit-content(46%) minmax(0, 1fr);
+      align-items: center;
+      gap: 6px;
+    }
+    .dl-local-workspace .dl-more .dl-fields .field-label { margin: 0; }
+  }
+}
+
 @media (min-height: 681px) {
   .dl-local-cpu-model { overflow: visible; white-space: normal; }
 }
@@ -776,7 +857,20 @@ main > div:has(> .dl-workspace) { height: 100%; }
 }
 
 @media (max-height: 680px) {
-  main:has(> .page-body > .dl-local-workspace) { --page-bottom-padding: 12px; }
+  main:has(> .page-body > :is(.dl-workspace, .batch-page, .deploy-progress)) { --page-bottom-padding: 12px; }
+  .dl-workspace .dl-view-switch { flex-wrap: wrap; }
+  .dl-workspace .dl-view-switch button { min-height: 28px; }
+  .dl-ssh-form > .dl-body { padding-inline: 12px; }
+  .dl-ssh-form .dl-more summary { min-block-size: 22px; }
+  @container (min-width: 418px) {
+    .dl-ssh-form .ssh-secret[data-mode="password"] {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: center;
+      gap: 6px;
+    }
+    .dl-ssh-form .ssh-secret[data-mode="password"] .btn { min-height: 30px; padding-inline: 7px; }
+  }
   .dl-local-workspace .dl-work-form .dl-choice { min-height: 32px; padding-block: 2px; }
   .dl-local-workspace .dl-work-form .dl-choice-mark { inline-size: 23px; block-size: 23px; }
   .dl-local-workspace .dl-fields .field-input { min-block-size: 30px; padding-block: 4px; }
@@ -787,6 +881,7 @@ main > div:has(> .dl-workspace) { height: 100%; }
   .dl-local-workspace .dl-rate-grid label { min-block-size: 36px; padding-block: 1px; }
   .dl-local-workspace .dl-more summary { min-block-size: 22px; }
   .dl-local-workspace .dl-reasons { flex-basis: 190px; gap: 3px; }
+  .dl-local-workspace .dl-work-form .dl-launch { min-block-size: 51px; }
   .dl-local-workspace .dl-connectivity-actions .dl-text-action { min-block-size: 20px; }
   @container deployment-page (min-width: 680px) {
     .dl-local-workspace .dl-launch-blocked .dl-launch-actions { flex-direction: column; align-items: stretch; gap: 3px; }
@@ -803,4 +898,14 @@ main > div:has(> .dl-workspace) { height: 100%; }
     .dl-local-workspace .dl-work-form .dl-fields .field-label { margin: 0; }
     .dl-local-workspace .dl-fields .field-input { min-inline-size: 0; padding-inline: 8px; }
   }
+}
+
+.deploy-progress-log { height: max(320px, 60vh); }
+@media (max-height: 680px) {
+  .deploy-progress .deploy-progress-ring,
+  .deploy-progress .deploy-progress-steps,
+  .deploy-progress .deploy-progress-log { padding-block: 10px; }
+  .deploy-progress .deploy-progress-steps > div { margin-block-end: 6px; }
+  .deploy-progress .deploy-progress-steps > ol { gap: 4px; }
+  .deploy-progress-log { height: max(220px, 49vh); }
 }

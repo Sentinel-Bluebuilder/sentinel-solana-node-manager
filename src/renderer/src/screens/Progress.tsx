@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { PageHeader } from '../components/PageHeader';
 import { ProgressRing } from '../components/ProgressRing';
+import { useCompactDeployLayout } from '../components/DeploymentForm';
 import { ConnectLine } from '../components/ConnectLine';
 import { MIcon } from '../components/MIcon';
 import { useApp } from '../store/app';
@@ -26,6 +27,7 @@ const STEP_NAMES: Partial<Record<DeployPhase, Msg>> = {
 };
 
 export function Progress({ jobId, moniker, origin }: Props) {
+  const compact = useCompactDeployLayout();
   const { progress, navigate, setProgress, seedAck, deployLogs, pushToast, requestSeedShow, nodes, wallet } =
     useApp();
   const logRef = useRef<HTMLPreElement | null>(null);
@@ -155,7 +157,7 @@ export function Progress({ jobId, moniker, origin }: Props) {
           : active ? t('In progress') : loading ? t('Reading') : t('Status unavailable');
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="deploy-progress flex flex-col gap-3">
       <PageHeader
         breadcrumb={signedIn &&
           <>
@@ -292,16 +294,18 @@ export function Progress({ jobId, moniker, origin }: Props) {
 
       <div className="grid grid-cols-12 gap-4">
         <div className="card col-span-12 lg:col-span-4 flex flex-col">
-          <div className="card-body flex flex-col items-center gap-4">
+          <div className="deploy-progress-ring card-body flex flex-col items-center gap-4">
             <ProgressRing
               percent={percent}
+              size={compact ? 152 : undefined}
+              stroke={compact ? 11 : undefined}
               active={active || loading}
               label={t(message)}
             />
           </div>
 
           <div
-            className="px-[22px] py-4"
+            className="deploy-progress-steps px-[22px] py-4"
             style={{ borderTop: '1px solid var(--border)' }}
           >
             <div
@@ -360,7 +364,7 @@ export function Progress({ jobId, moniker, origin }: Props) {
             </div>
             <span className="mono-tag">deploy.log</span>
           </div>
-          <div className="p-[22px]" style={{ height: '60vh', minHeight: 320 }}>
+          <div className="deploy-progress-log p-[22px]">
             <pre
               ref={logRef}
               className="h-full w-full overflow-auto text-[12px] leading-[1.65] whitespace-pre-wrap"

@@ -1025,6 +1025,17 @@ export function Usage({ report, onReportChange }: {
         {header}
         <div className="us-report-toolbar">
           {tabNav}
+          {/* In the tab row, not a row of its own: a picked filter took ~40 px from a page that fits the window and its
+              cards scrolled by 41-43 px (god mode, run 22: "Not reported", a payment type, a country). */}
+          {hasChips && <div className="us-active-filters">
+            <div className="us-filter-chips">
+              <FilterChips filter={visibleFilter} nodeName={nodeName} onChange={(f) => setView({ filter: f })} />
+            </div>
+            <div className="us-filter-actions">
+              <button type="button" className="er-link" onClick={() => setView({ filter: {} })}>{t('Clear filter')}</button>
+              {resetView}
+            </div>
+          </div>}
           <div className="us-view">
             {!hasChips && resetView}
             {(tab==='Overview'||tab==='Nodes'||tab==='Users')&&<Segmented label={t('Show')} value={measure} onChange={(m) => setView({ measure: m })} options={[['data', t('Data')], ['time', t('Connected time')]]} />}
@@ -1038,15 +1049,6 @@ export function Usage({ report, onReportChange }: {
           <button type="button" className="er-link" onClick={reload}>{t('Retry')}</button>
         </p>
       )}
-      {hasChips && <div className="us-active-filters">
-        <div className="us-filter-chips">
-          <FilterChips filter={visibleFilter} nodeName={nodeName} onChange={(f) => setView({ filter: f })} />
-        </div>
-        <div className="us-filter-actions">
-          <button type="button" className="er-link" onClick={() => setView({ filter: {} })}>{t('Clear filter')}</button>
-          {resetView}
-        </div>
-      </div>}
       {filtering && <FilterPanel id={filterPanelId} filter={filter} locked={!!nodeId} places={nodeId ? [] : [...places.values()]} onChange={(f) => setView({ filter: f })} />}
 
       {tab==='Overview'&&<>

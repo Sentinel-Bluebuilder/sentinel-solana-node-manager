@@ -272,12 +272,6 @@ export function Wallet({ scope }: { scope?: WalletScope } = {}) {
           : <button className="btn btn-primary" onClick={() => navigate({ name: 'wallet-setup' })}><MIcon name="add" size={15} />{t('Create or restore a wallet')}</button>}
       </>} />}
 
-      {!scope && !node && hasPhrase && !wallet?.phraseChecked && (
-        <div className="callout callout-warn wl-unchecked" role="status">
-          <div><strong>{t('Check that you saved your recovery phrase')}</strong>
-            <p>{t('No copy of it was confirmed here yet. Without a copy, this wallet is lost if this computer is.')}</p></div>
-        </div>
-      )}
       <div className="wl-overview">
         <section className="card wl-account" aria-label={t('Selected wallet')}>
           <div className="wl-account-top">
