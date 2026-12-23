@@ -1,0 +1,6 @@
+# Blank issues stay on: SECURITY.md asks for one without details.
+blank_issues_enabled: true
+contact_links:
+  - name: Security problem
+    url: https://github.com/Sentinel-Bluebuilder/sentinel-solana-node-manager/blob/main/SECURITY.md
+    about: Do not post the details. Read this first.

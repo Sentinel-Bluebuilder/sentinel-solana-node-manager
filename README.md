@@ -32,7 +32,8 @@ Latest release: [**Releases**](https://github.com/Sentinel-Bluebuilder/sentinel-
 > on Windows choose *More info → Run anyway*; on macOS (13 or later) open the app once, then allow it in
 > *System Settings → Privacy & Security → Open Anyway* (macOS 13 and 14: right-click the app → *Open* also works).
 > Verify downloads: `sha256sum -c --ignore-missing SHA256SUMS` (SHA256SUMS and the files in one folder).
-> What can be proven about a release, and how: [docs/GITHUB-VERIFY.md](docs/GITHUB-VERIFY.md).
+> What can be proven about a release, and how: [docs/GITHUB-VERIFY.md](docs/GITHUB-VERIFY.md). The standard behind it:
+> [docs/GITHUB-PROVABILITY-STANDARD.md](docs/GITHUB-PROVABILITY-STANDARD.md).
 
 **First node in a few clicks:** create a wallet → send it devnet SOL + tDVPN (0.06 SOL and 1 tDVPN per node; the
 Get started card shows the address and the live balance) → *Host on this computer* or *Host on a server (SSH)* →
@@ -112,6 +113,10 @@ RPC API keys.
 
 Function-by-function map from the Cosmos app: `docs/SOLANA-MAPPING.md`.
 Network page, relay and the port check before a server deploy: `docs/NETWORK.md`.
+
+## Contributing
+
+Report a bug, suggest an idea or send code: [CONTRIBUTING.md](CONTRIBUTING.md). Security problems: [SECURITY.md](SECURITY.md).
 
 ## Licences and notices
 

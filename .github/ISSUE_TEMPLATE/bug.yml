@@ -1,0 +1,58 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never post a recovery phrase, private key, key file or SSH password.** Remove server addresses you want to keep private.
+        For a security problem, follow [SECURITY.md](https://github.com/Sentinel-Bluebuilder/sentinel-solana-node-manager/blob/main/SECURITY.md) instead.
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      placeholder: 0.3.3
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows x64
+        - Windows arm64
+        - macOS Apple silicon
+        - macOS Intel
+        - Linux x64
+        - Linux arm64
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where does the node run?
+      options:
+        - On this computer
+        - On a server over SSH
+        - It is not about a node
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps
+      description: What did you do, one step on each line?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error text or log
+      description: Check it for keys, passwords and addresses first.
+      render: text
