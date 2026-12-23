@@ -1,4 +1,4 @@
-// ─── Recovery-phrase backup check (Q0297, same design as #31 devnet-dvpn 7e10067) ───
+// ─── Recovery-phrase backup check (Q0297) ───
 // Browser-safe: the wallet-setup reveal card imports this. After "I have stored it" + Continue the
 // person types a few words back by position; a wrong or missing word keeps them on the card, so an
 // unsaved or mis-copied phrase is caught while the phrase can still be shown.

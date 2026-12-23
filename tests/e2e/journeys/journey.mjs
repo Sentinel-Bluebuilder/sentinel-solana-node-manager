@@ -93,6 +93,9 @@ const CHECK_SOURCE = `(() => {
     const r = c.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
     if (!inView(c, x, y)) continue;
     const top = document.elementFromPoint(x, y);
+    // A control that takes no clicks on purpose (pointer-events none: the "Batch" button of the page already open)
+    // answers with the box it sits in (run 51367811414). Anything else on top of it is still a fault.
+    if (top && getComputedStyle(c).pointerEvents === 'none' && top.contains(c)) continue;
     if (top && !allowedOnTop(top, c)) out.push({ rule: 'COVERED', el: name(c), text: text(c), detail: 'under ' + name(top) + (text(top) ? ' "' + text(top).slice(0, 30) + '"' : '') });
   }
   const seen = new Set();
@@ -395,7 +398,8 @@ export function journey({ page: rawPage, outDir, size, words = null }) {
       const errors = page.takeErrors().filter((e) => e.kind === 'exception');
       const id = String(++n).padStart(2, '0') + '-' + step.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
       let shot = null;
-      if (problems.length || errors.length || keep) {
+      // J7: journeys.yml keep_all=yes keeps every checked screen, for screen-diff.yml to compare two builds.
+      if (problems.length || errors.length || keep || process.env.JOURNEY_KEEP_ALL === '1') {
         shot = path.join(outDir, `${size}-${id}.png`);
         if (before) { await page.js(before); await t.settle(); }
         await t.screenshot(shot);

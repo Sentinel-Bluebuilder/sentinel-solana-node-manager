@@ -38,7 +38,7 @@
  *   node tests/e2e/cli-e2e.mjs --protocols wireguard,xray   # subset for P7
  *   node tests/e2e/cli-e2e.mjs --keep              # skip P12 (leave the node running)
  *
- * Env: TEST_KEYFILE (default Desktop/sentinel-solana/keys/devnet/client.json)
+ * Env: TEST_KEYFILE (required: a funded devnet key file)
  *      DEVNET_RPC   verification RPC (default HELIUS_RPC_URL when set, else https://api.devnet.solana.com)
  *      HELIUS_RPC_URL  the app's dedicated RPC (any keyed devnet RPC URL); overrides --rpc-env.
  *                   Only its host is ever printed.
@@ -116,12 +116,14 @@ const ALL_PROTOCOLS = ['wireguard', 'amneziawg', 'v2ray', 'xray', 'openvpn', 'hy
 // Independent of the app's chain.ts on purpose: the harness checks the app, not itself.
 const BITS = { wireguard: 1 << 0, v2ray: 1 << 1, openvpn: 1 << 2, amneziawg: 1 << 3, xray: 1 << 4, hysteria2: 1 << 5 };
 const MATRIX = opt('protocols', ALL_PROTOCOLS.join(',')).split(',').filter((p) => ALL_PROTOCOLS.includes(p));
-const KEYFILE = process.env.TEST_KEYFILE ?? path.join(os.homedir(), 'Desktop', 'sentinel-solana', 'keys', 'devnet', 'client.json');
+const KEYFILE = process.env.TEST_KEYFILE ?? '';
+if (!KEYFILE) { console.error('TEST_KEYFILE is not set: a funded devnet key file'); process.exit(2); }
 // The dedicated RPC (HELIUS_RPC_URL) when it is set, public devnet otherwise; only its host is ever printed.
 const RPC = process.env.DEVNET_RPC ?? process.env.HELIUS_RPC_URL?.trim() ?? 'https://api.devnet.solana.com';
 // Dedicated RPC for the APP (Helius), read from an env file; verification
 // stays on the public endpoint above so app results are checked by a second provider.
-const RPC_ENV = opt('rpc-env', path.join(os.homedir(), 'Desktop', 'plans-solana', '.env'));
+// An env file with SOLANA_RPC_URLS=…; none by default (HELIUS_RPC_URL in the environment, else public devnet).
+const RPC_ENV = opt('rpc-env', '');
 const hostOf = (u) => {
   try {
     return new URL(u).host;
@@ -535,6 +537,7 @@ async function main() {
     // HELIUS_RPC_URL in the environment wins over the env file.
     let urls = process.env.HELIUS_RPC_URL ? [process.env.HELIUS_RPC_URL.trim()] : [];
     if (!urls.length) try {
+      if (!RPC_ENV) throw Object.assign(new Error('no rpc-env file given'), { code: 'ENOENT' });
       const env = await fs.readFile(RPC_ENV, 'utf8');
       const line = env.split(/\r?\n/).find((l) => /^SOLANA_RPC_URLS\s*=/.test(l));
       urls = (line ? line.split('=').slice(1).join('=') : '').replace(/["']/g, '').split(',').map((u) => u.trim()).filter(Boolean);

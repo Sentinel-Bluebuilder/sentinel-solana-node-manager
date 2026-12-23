@@ -1,5 +1,5 @@
 // ─── Screen inspection: shared shapes, page catalogue, rule settings ───
-// Brief: Desktop/sentinel-design-standard/docs/NODE-MANAGER-SCREEN-INSPECTION.md. How it works: docs/SCREEN-INSPECTION.md.
+// How it works: docs/SCREEN-INSPECTION.md.
 
 /** Commands the control port accepts. Nothing else is reachable through it. */
 export const INSPECT_COMMANDS = [
