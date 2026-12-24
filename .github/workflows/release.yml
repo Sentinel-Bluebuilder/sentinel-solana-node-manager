@@ -190,7 +190,8 @@ jobs:
   sign:
     name: Sign and draft
     needs: [build, again]
-    if: startsWith(github.ref, 'refs/tags/') && github.repository == 'Sentinel-Bluebuilder/sentinel-solana-node-manager'
+    # The product repo, or a repo that builds its releases for it (repository variable RELEASE_ENABLED=true).
+    if: startsWith(github.ref, 'refs/tags/') && (github.repository == 'Sentinel-Bluebuilder/sentinel-solana-node-manager' || vars.RELEASE_ENABLED == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # Runs no code of the project or its packages: only this job can sign and write to a release.
